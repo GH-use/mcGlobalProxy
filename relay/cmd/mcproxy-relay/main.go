@@ -30,6 +30,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"compress/flate"
 	"log"
 	"math/big"
 	"net"
@@ -936,7 +937,7 @@ func (s *stdlibInflater) Inflate(b []byte) (int, error) { return s.r.Inflate(b) 
 func (s *stdlibInflater) Reset()                   { s.r.Reset() }
 
 // 使用标准库 compress/flate
-import "compress/flate"
+
 
 type compressDeflater struct {
 	w *flate.Writer
