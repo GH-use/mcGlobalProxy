@@ -63,12 +63,9 @@ jobs:
       - name: 编译 ${{ matrix.goos }}/${{ matrix.goarch }}
         if: matrix.enabled == true
         run: |
-          TAGS="${{ github.event.inputs.build_tags }}"
-          if [ -n "$TAGS" ]; then
-            TAGS="-tags $TAGS"
-          fi
+          TAGS="kcp,quic"
           CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
-          go build $TAGS -trimpath -ldflags="-s -w -X main.version=${{ github.event.inputs.version || 'dev' }}" \
+          go build -tags "$TAGS" -trimpath -ldflags="-s -w -X main.version=${{ github.event.inputs.version || 'dev' }}" \
           -o ${{ matrix.artifact_name }} ./relay/cmd/mcproxy-relay
         working-directory: ./relay
 
