@@ -45,6 +45,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Setup Gradle
+        if: matrix.type == 'mod'
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.5'
+
       - name: Cache dependencies
         if: matrix.type == 'mod'
         uses: actions/cache@v4
@@ -87,7 +93,7 @@ jobs:
         if: matrix.type == 'mod'
         run: |
           cd mod
-          ./gradlew build -x runClient --no-daemon --parallel --max-workers=4
+          gradle build -x runClient --no-daemon --parallel --max-workers=4
           JAR=$(find build/libs -name 'mc-global-proxy-*.jar' -not -name '*sources*' -not -name '*javadoc*')
           echo "JAR=$JAR" >> $GITHUB_ENV
           echo "Found JAR: $JAR"
