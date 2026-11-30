@@ -1,0 +1,153 @@
+name: Build mcGlobalProxy v2.1
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version (e.g., 1.0.1)'
+        required: true
+        default: ''
+      java_version:
+        description: 'Java version'
+        required: false
+        default: '17'
+        type: choice
+        options:
+          - '17'
+          - '21'
+      go_version:
+        description: 'Go version'
+        required: false
+        default: '1.22'
+        type: choice
+        options:
+          - '1.22'
+          - '1.23'
+
+permissions:
+  contents: write  # Upload releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('mod/**/*.gradle', 'mod/gradle.properties') }}
+          restore-keys: |
+            gradle-
+
+      - name: Setup Java ${{ github.event.inputs.java_version }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ github.event.inputs.java_version }}
+          cache: 'gradle'
+
+      - name: Build mod
+        run: |
+          cd mod
+          ./gradlew build -x runClient --no-daemon --parallel
+          JAR=$(find build/libs -name 'mc-global-proxy-*.jar' -not -name '*sources*' -not -name '*javadoc*' | head -1)
+          echo "JAR=$JAR" >> $GITHUB_ENV
+          echo "Found JAR: $JAR"
+
+      - name: Cache Go modules
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+          key: go-${{ hashFiles('relay/go.mod', 'relay/go.sum') }}
+          restore-keys: |
+            go-
+
+      - name: Setup Go ${{ github.event.inputs.go_version }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ github.event.inputs.go_version }}
+          cache: true
+
+      - name: Build relay
+        run: |
+          cd relay
+          go build -tags "kcp,quic" -trimpath -ldflags "-s -w -X main.version=${{ github.event.inputs.version }}" -o mcproxy-relay ./cmd/mcproxy-relay
+          echo "built=1" >> $GITHUB_ENV
+
+      - name: Upload mod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mc-global-proxy-mod-${{ github.event.inputs.version }}
+          path: ${{ env.JAR }}
+          retention-days: 30
+
+      - name: Upload relay artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcproxy-relay-${{ github.event.inputs.version }}
+          path: relay/mcproxy-relay
+          retention-days: 30
+
+      - name: Create Release
+        if: github.event.inputs.version != ''
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v${{ github.event.inputs.version }}
+          name: mcGlobalProxy v${{ github.event.inputs.version }}
+          draft: false
+          prerelease: false
+          files: |
+            ${{ env.JAR }}
+            relay/mcproxy-relay
+          body: |
+            ## mcGlobalProxy v${{ github.event.inputs.version }}
+
+            ### Components
+            - **Minecraft Mod** (1.20.1, Forge): `mc-global-proxy-*.jar`
+            - **Go Relay Server**: `mcproxy-relay` (Linux amd64)
+
+            ### Core Features v2.1
+            - TCP/KCP/QUIC multi-transport concurrency
+            - Auto RTT measurement and dynamic switching
+            - zstd maximum compression (streaming)
+            - Differential encoding enabled by default (XOR)
+            - Full UDP support (broadcast, NAT traversal)
+            - Adaptive heartbeat with RTT measurement
+            - Zero configuration files (single command deployment)
+            - Auto token generation
+
+            ### Quick Start
+            **Mod**:
+            1. Download `mc-global-proxy-*.jar`
+            2. Place in `.minecraft/mods/`
+            3. Launch game, configure via multiplayer menu
+
+            **Relay Server**:
+            ```bash
+            ./mcproxy-relay -p 25580 -t "your-token" --kcp --quic
+            ```
+
+            ### Architecture
+            ```
+            Local PC (Minecraft + v2rayN/clash)              Relay Server (mcproxy-relay)
+            ┌─────────────────────────────────┐                ┌─────────────────────────────┐
+            │ Mod v2.1                        │                │  mcproxy-relay:25580        │
+            │  SOCKS5 Client (127.0.0.1:7890) │──SOCKS5──▶│  MCPX v2.1 Protocol         │
+            └─────────────────────────────────┘                │  • TCP/KCP/QUIC concurrency │
+                                                              │  • Auto RTT switching       │
+                                                              │  • zstd compression         │
+                                                              │  • Differential encoding    │
+                                                              │  • UDP forwarding           │
+                                                              ▼
+                                                       Real MC Server
+            ```
+
+            **Zero xray configuration on both ends, single command deployment.**
