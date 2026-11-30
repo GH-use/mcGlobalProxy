@@ -103,7 +103,7 @@ jobs:
         if: matrix.type == 'mod'
         uses: actions/upload-artifact@v4
         with:
-          name: mc-global-proxy-mod-${{ github.event.inputs.version }}
+          name: dist
           path: ${{ env.JAR }}
           retention-days: 30
 
@@ -111,7 +111,7 @@ jobs:
         if: matrix.type == 'relay'
         uses: actions/upload-artifact@v4
         with:
-          name: mcproxy-relay-${{ github.event.inputs.version }}
+          name: dist
           path: relay/mcproxy-relay
           retention-days: 30
 
@@ -119,6 +119,7 @@ jobs:
         if: github.event.inputs.version != '' && matrix.type == 'relay'
         uses: actions/download-artifact@v4
         with:
+          name: dist
           path: ./artifacts
 
       - name: Create Release
@@ -130,8 +131,8 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            ./artifacts/mc-global-proxy-mod-${{ github.event.inputs.version }}/*.jar
-            ./artifacts/mcproxy-relay-${{ github.event.inputs.version }}/mcproxy-relay
+            ./artifacts/dist/mc-global-proxy-*.jar
+            ./artifacts/dist/relay/mcproxy-relay
           body: |
             ## mcGlobalProxy v${{ github.event.inputs.version }}
 
