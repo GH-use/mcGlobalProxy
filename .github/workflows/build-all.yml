@@ -25,18 +25,30 @@ on:
           - '1.23'
 
 permissions:
-  contents: write  # Upload releases
+  contents: write
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
+    strategy:
+      matrix:
+        include:
+          - type: mod
+            runner: ubuntu-latest
+            java_version: ${{ github.event.inputs.java_version }}
+            go_version: ${{ github.event.inputs.go_version }}
+          - type: relay
+            runner: ubuntu-latest
+            java_version: ${{ github.event.inputs.java_version }}
+            go_version: ${{ github.event.inputs.go_version }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # Cache Gradle for mod builds
       - name: Cache Gradle dependencies
+        if: matrix.type == 'mod'
         uses: actions/cache@v4
         with:
           path: |
@@ -46,43 +58,56 @@ jobs:
           restore-keys: |
             gradle-
 
-      - name: Setup Java ${{ github.event.inputs.java_version }}
+      # Setup Java for mod builds
+      - name: Setup Java ${{ matrix.java_version }}
+        if: matrix.type == 'mod'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: ${{ github.event.inputs.java_version }}
+          java-version: ${{ matrix.java_version }}
           cache: 'gradle'
 
+      # Build mod
       - name: Build mod
+        if: matrix.type == 'mod'
         run: |
           cd mod
           ./gradlew build -x runClient --no-daemon --parallel
-          JAR=$(find build/libs -name 'mc-global-proxy-*.jar' -not -name '*sources*' -not -name '*javadoc*' | head -1)
+          JAR=$(find build/libs -name 'mc-global-proxy-*.jar' -not -name '*sources*' -not -name '*javadoc*')
           echo "JAR=$JAR" >> $GITHUB_ENV
           echo "Found JAR: $JAR"
 
+      # Cache Go modules for relay builds
       - name: Cache Go modules
+        if: matrix.type == 'relay'
         uses: actions/cache@v4
         with:
           path: |
             ~/go/pkg/mod
+            ~/go/pkg/proxy
           key: go-${{ hashFiles('relay/go.mod', 'relay/go.sum') }}
           restore-keys: |
             go-
 
-      - name: Setup Go ${{ github.event.inputs.go_version }}
+      # Setup Go for relay builds
+      - name: Setup Go ${{ matrix.go_version }}
+        if: matrix.type == 'relay'
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ github.event.inputs.go_version }}
+          go-version: ${{ matrix.go_version }}
           cache: true
 
+      # Build relay
       - name: Build relay
+        if: matrix.type == 'relay'
         run: |
           cd relay
-          go build -tags "kcp,quic" -trimpath -ldflags "-s -w -X main.version=${{ github.event.inputs.version }}" -o mcproxy-relay ./cmd/mcproxy-relay
-          echo "built=1" >> $GITHUB_ENV
+          go build -tags "kcp,quic" -trimpath -ldflags "-s -w -X main.version=${{ github.event.inputs.version }} -X main.buildTime=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" -o mcproxy-relay ./cmd/mcproxy-relay
+          echo "Built Relay binary"
 
+      # Upload artifacts
       - name: Upload mod artifact
+        if: matrix.type == 'mod'
         uses: actions/upload-artifact@v4
         with:
           name: mc-global-proxy-mod-${{ github.event.inputs.version }}
@@ -90,14 +115,28 @@ jobs:
           retention-days: 30
 
       - name: Upload relay artifact
+        if: matrix.type == 'relay'
         uses: actions/upload-artifact@v4
         with:
           name: mcproxy-relay-${{ github.event.inputs.version }}
           path: relay/mcproxy-relay
           retention-days: 30
 
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.event.inputs.version != ''
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+
+      - name: List artifacts
+        run: find . -type f -name "*.jar" -o -name "mcproxy-relay*"
+
       - name: Create Release
-        if: github.event.inputs.version != ''
         uses: softprops/action-gh-release@v1
         with:
           tag_name: v${{ github.event.inputs.version }}
@@ -105,8 +144,8 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            ${{ env.JAR }}
-            relay/mcproxy-relay
+            ./artifacts/mc-global-proxy-mod-${{ github.event.inputs.version }}/*.jar
+            ./artifacts/mcproxy-relay-${{ github.event.inputs.version }}/mcproxy-relay
           body: |
             ## mcGlobalProxy v${{ github.event.inputs.version }}
 
@@ -133,21 +172,6 @@ jobs:
             **Relay Server**:
             ```bash
             ./mcproxy-relay -p 25580 -t "your-token" --kcp --quic
-            ```
-
-            ### Architecture
-            ```
-            Local PC (Minecraft + v2rayN/clash)              Relay Server (mcproxy-relay)
-            ┌─────────────────────────────────┐                ┌─────────────────────────────┐
-            │ Mod v2.1                        │                │  mcproxy-relay:25580        │
-            │  SOCKS5 Client (127.0.0.1:7890) │──SOCKS5──▶│  MCPX v2.1 Protocol         │
-            └─────────────────────────────────┘                │  • TCP/KCP/QUIC concurrency │
-                                                              │  • Auto RTT switching       │
-                                                              │  • zstd compression         │
-                                                              │  • Differential encoding    │
-                                                              │  • UDP forwarding           │
-                                                              ▼
-                                                       Real MC Server
             ```
 
             **Zero xray configuration on both ends, single command deployment.**

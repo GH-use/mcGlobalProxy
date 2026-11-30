@@ -1,66 +1,68 @@
 # mcGlobalProxy v2.1
 
-**Minecraft 1.20.1 全局网络代理模组 + Go 单二进制中转服务端**
+**Minecraft 1.20.1 Global Network Proxy Mod + Go Single-Binary Relay Server**
 
-双端零 xray 配置，单命令部署，MCPX v2.1 协议实现 **TCP/KCP/QUIC 三层并发、自动 RTT 测量与动态切换、zstd 最大压缩率、差分编码默认开启、UDP 全支持、自适应心跳**。
+Zero xray configuration on both ends, single-command deployment. MCPX v2.1 protocol implements **TCP/KCP/QUIC multi-transport concurrency, automatic RTT measurement and dynamic switching, zstd maximum compression, differential encoding enabled by default, full UDP support, adaptive heartbeat**.
+
+[中文文档 / Chinese Documentation](README_zh.md)
 
 ---
 
-## 架构概览
+## Architecture Overview
 
 ```
-本地电脑（Minecraft + v2rayN/clash）              中转服务器（单进程 mcproxy-relay）
+Local PC (Minecraft + v2rayN/clash)              Relay Server (single process mcproxy-relay)
 ┌─────────────────────────────────┐                ┌─────────────────────────────┐
-│ 模组 v2.1                       │                │  mcproxy-relay:25580        │
-│  SOCKS5 客户端                  │──SOCKS5 (7890)─▶│  MCPX v2.1 协议：            │
-│  socksHost=127.0.0.1            │                │  • TCP/KCP/QUIC 三层并发      │
-│  socksPort=7890                 │                │  • 自动 RTT 测量与动态切换     │
-│  relayAuthToken="xxx"           │                │  • zstd 最大压缩率（流式）     │
-│  multiPathEnabled=true          │                │  • 差分编码默认开启（XOR）     │
-│                                 │                │  • UDP 转发（广播包/NAT穿透） │
-│                                 │                │  • 自适应心跳 RTT 测量      │
+│ Mod v2.1                        │                │  mcproxy-relay:25580        │
+│  SOCKS5 Client                  │──SOCKS5 (7890)─▶│  MCPX v2.1 Protocol:        │
+│  socksHost=127.0.0.1            │                │  • TCP/KCP/QUIC multi-transport│
+│  socksPort=7890                 │                │  • Auto RTT measurement & switch│
+│  relayAuthToken="xxx"           │                │  • zstd max compression (streaming)│
+│  multiPathEnabled=true          │                │  • Differential encoding (XOR) │
+│                                 │                │  • UDP forwarding (broadcast/NAT)│
+│                                 │                │  • Adaptive heartbeat RTT    │
 └─────────────────────────────────┘                │      │                      │
-                                                    │      ▼                      │
-                                                    │  真实 MC 服务器             │
-                                                    └─────────────────────────────┘
+                                                     │      ▼                      │
+                                                     │  Real MC Server           │
+                                                     └─────────────────────────────┘
 ```
 
 ---
 
-## 核心特性
+## Core Features
 
-| 特性 | 说明 |
-|------|------|
-| **三传输层并发** | TCP/KCP/QUIC 同时运行，共享同一端口，共享会话状态 |
-| **自动 RTT 动态切换** | 5 秒探测间隔，评分提升 20% 即切换，备用层热备秒级切换 |
-| **zstd 最大压缩** | BEST_COMPRESSION 级别，分块流式传输，256B 阈值 |
-| **差分编码默认开启** | XOR 差分，非首包自动启用，显著降低带宽 |
-| **UDP 全支持** | 广播包、NAT 穿透、语音数据转发 |
-| **自适应心跳** | 链路空闲降频、活跃提频，RTT 实时测量 |
-| **零配置文件** | 服务端单命令运行：`./mcproxy-relay -p 25580 --kcp --quic` |
-| **令牌自动生成** | 留空 `-t` 自动生成 32 位随机字符串 |
+| Feature | Description |
+|---------|-------------|
+| **Multi-Transport Concurrency** | TCP/KCP/QUIC run simultaneously, sharing the same port and session state |
+| **Auto RTT Dynamic Switching** | 5-second probe interval, switch when score improves 20%, hot standby fallback |
+| **zstd Maximum Compression** | BEST_COMPRESSION level, chunked streaming, 256B threshold |
+| **Differential Encoding Enabled** | XOR differential, automatically enabled for non-first packets, significantly reduces bandwidth |
+| **Full UDP Support** | Broadcast packets, NAT traversal, voice data forwarding |
+| **Adaptive Heartbeat** | Reduce frequency when idle, increase when active, real-time RTT measurement |
+| **Zero Configuration Files** | Server runs with single command: `./mcproxy-relay -p 25580 --kcp --quic` |
+| **Auto Token Generation** | Leave `-t` empty to auto-generate 32-bit random string |
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 1. 中转服务器（Linux/Windows/ARM64）
+### 1. Relay Server (Linux/Windows/ARM64)
 
 ```bash
-# Linux amd64（最常用）
-./mcproxy-relay-linux-amd64 -p 25580 -t "你的强随机令牌" --kcp --quic
+# Linux amd64 (most common)
+./mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-random-token" --kcp --quic
 
 # Windows amd64
-./mcproxy-relay-windows-amd64.exe -p 25580 -t "你的强随机令牌" --kcp --quic
+./mcproxy-relay-windows-amd64.exe -p 25580 -t "your-strong-random-token" --kcp --quic
 ```
 
-**参数说明**：
-- `-p`：监听端口（TCP/KCP/QUIC 共用同一端口，默认 25580）
-- `-t`：鉴权令牌（留空自动生成 32 位随机字符串，**需复制到模组配置**）
-- `--kcp`：启用 KCP（需 `-tags kcp` 编译）
-- `--quic`：启用 QUIC（需 `-tags quic` 编译）
+**Parameter Description**:
+- `-p`: Listening port (TCP/KCP/QUIC share the same port, default 25580)
+- `-t`: Authentication token (leave empty to auto-generate 32-bit random string, **must be copied to mod config**)
+- `--kcp`: Enable KCP (requires `-tags kcp` compilation)
+- `--quic`: Enable QUIC (requires `-tags quic` compilation)
 
-**systemd 服务**：
+**systemd Service**:
 ```ini
 [Unit]
 Description=MC Global Proxy Relay v2.1
@@ -68,7 +70,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/opt/mcproxy/mcproxy-relay-linux-amd64 -p 25580 -t "你的强随机令牌" --kcp --quic -v
+ExecStart=/opt/mcproxy/mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-random-token" --kcp --quic -v
 Restart=always
 RestartSec=5
 User=nobody
@@ -78,17 +80,17 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 ```
 
-### 2. 本地客户端：仅开启 SOCKS5 代理
+### 2. Local Client: Only Enable SOCKS5 Proxy
 
-**v2rayN**：设置 → 参数设置 → 本地监听端口 **7890**（默认），SOCKS5 入站
+**v2rayN**: Settings → Parameter Settings → Local Listening Port **7890** (default), SOCKS5 inbound
 
-**clash/mihomo**：`mixed-port: 7890`，出站配置你的代理节点
+**clash/mihomo**: `mixed-port: 7890`, configure outbound proxy node
 
-**无需任何额外配置**：不需要 dokodemo-door、不需要本地 xray、不需要路由规则。
+**No additional configuration needed**: No dokodemo-door, no local xray, no routing rules required.
 
-### 3. 模组配置（`.minecraft/config/mcglobalproxy.json`）
+### 3. Mod Configuration (`.minecraft/config/mcglobalproxy.json`)
 
-首次启动自动生成，仅需修改核心值：
+Auto-generated on first launch, only core values need modification:
 
 ```json
 {
@@ -97,7 +99,7 @@ WantedBy=multi-user.target
   "socksPort": 7890,
   "socksUsername": "",
   "socksPassword": "",
-  "relayAuthToken": "与服务端 -t 完全一致的令牌",
+  "relayAuthToken": "Token exactly matching server -t",
   "chunkSizeBytes": 32768,
   "heartbeatIntervalSeconds": 15,
   "udpEnabled": true,
@@ -112,84 +114,90 @@ WantedBy=multi-user.target
 }
 ```
 
-**必改项**：
-- `relayAuthToken`：必须与服务端 `-t` 完全一致（若服务端留空自动生成，需将生成的令牌复制到此处）
-- `socksHost` / `socksPort`：指向你的 SOCKS5 入站（v2rayN 默认 `127.0.0.1:7890`）
+**Must Modify**:
+- `relayAuthToken`: Must exactly match server `-t` (if server left empty auto-generated, copy generated token here)
+- `socksHost` / `socksPort`: Point to your SOCKS5 inbound (v2rayN default `127.0.0.1:7890`)
 
 ---
 
-## 项目结构
+## Project Structure
 
 ```
 mcGlobalProxy/
-├── mod/                    # Forge 模组 (1.20.1)
+├── mod/                    # Forge Mod (1.20.1)
 │   ├── src/main/java/com/mcglobalproxy/
-│   │   ├── config/ProxyConfig.java          # 极简配置
-│   │   ├── proxy/ProxyPipelineInstaller.java# 统一 SOCKS5 接入中转
-│   │   ├── proxy/RelayClientHandler.java    # MCPX v2.1 客户端完整实现
-│   │   ├── proxy/Socks5ConnectHandler.java  # SOCKS5 客户端握手
-│   │   ├── gui/ProxyConfigScreen.java       # 多人菜单 GUI 设置
-│   │   └── gui/ServerBypassScreen.java      # 逐服务器绕过管理
+│   │   ├── config/ProxyConfig.java          # Minimal config
+│   │   ├── proxy/ProxyPipelineInstaller.java# Unified SOCKS5 relay access
+│   │   ├── proxy/RelayClientHandler.java    # MCPX v2.1 client implementation
+│   │   ├── proxy/Socks5ConnectHandler.java  # SOCKS5 client handshake
+│   │   ├── gui/ProxyConfigScreen.java       # Multiplayer menu GUI settings
+│   │   └── gui/ServerBypassScreen.java      # Per-server bypass management
 │   ├── build.gradle
 │   ├── gradle.properties
 │   ├── settings.gradle
 │   └── .github/workflows/build-mod.yml
 │
-├── relay/                  # Go 中转服务端（单二进制、零配置）
-│   ├── cmd/mcproxy-relay/main.go           # 入口，命令行参数即配置
-│   ├── internal/mcpx/mcpx.go               # MCPX v2.1 协议栈
+├── relay/                  # Go Relay Server (single binary, zero-configuration)
+│   ├── cmd/mcproxy-relay/main.go           # Entry point, CLI args are config
+│   ├── internal/mcpx/mcpx.go               # MCPX v2.1 protocol stack
 │   ├── go.mod
 │   └── .github/workflows/build-relay.yml
 │
-└── DEPLOYMENT_GUIDE.md       # 完整部署指南
+└── DEPLOYMENT_GUIDE.md       # Full deployment guide
 ```
 
 ---
 
-## 从源码编译
+## Build from Source
 
-### 模组
+### Mod
 ```bash
 cd mod
 ./gradlew build -x runClient --no-daemon --parallel
-# 产物：build/libs/mc-global-proxy-*.jar
+# Output: build/libs/mc-global-proxy-*.jar
 ```
 
-### 中转服务端
+### Relay Server
 ```bash
 cd relay
 
-# 标准构建（仅 TCP，纯标准库，零第三方依赖）
+# Standard build (TCP only, standard library, zero third-party dependencies)
 go build -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
 
-# 启用 KCP
+# Enable KCP
 go build -tags kcp -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
 
-# 启用 QUIC
+# Enable QUIC
 go build -tags quic -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
 
-# 两者皆启用（推荐：三传输层并发）
+# Enable both (recommended: multi-transport concurrency)
 go build -tags "kcp,quic" -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
 ```
 
 ---
 
-## GitHub Actions 自动构建
+## GitHub Actions Auto-Build
 
-本项目包含两个工作流，**手动触发**：
+This project uses **two independent workflows** with **caching** for efficient builds:
 
-| 工作流 | 产物 | 默认平台 |
-|--------|------|----------|
-| `build-mod.yml` | `mc-global-proxy-*.jar` | Linux (Java 17/21 可选) |
-| `build-relay.yml` | `mcproxy-relay-*` | Linux amd64（Windows/ARM64 可选启用） |
+| Workflow | Location | Artifact | Caching |
+|----------|----------|----------|---------|
+| `build-mod.yml` | `mod/.github/workflows/` | `mc-global-proxy-*.jar` | Gradle dependencies cached |
+| `build-relay.yml` | `relay/.github/workflows/` | `mcproxy-relay-*` | Go modules cached |
 
-**使用方法**：
-1. 进入 GitHub 仓库 → Actions → 选择工作流 → Run workflow
-2. 填写版本号（如 `1.0.1`），可选选择 Java/Go 版本、构建标签
-3. 点击 Run workflow，完成后在 Releases 下载
+**Usage**:
+1. Go to GitHub repository → Actions
+2. Select workflow → Run workflow
+3. Fill in version number (e.g., `1.0.1`), optionally select Java/Go version
+4. Click Run workflow, download from Releases after completion
+
+**Caching Benefits**:
+- Mod build: Gradle dependencies cached, only recompiles Java code
+- Relay build: Go modules cached, only recompiles Go code
+- Independent builds: Update mod without recompiling relay, or vice versa
 
 ---
 
-## 许可证
+## License
 
-MIT License - 详见各子目录源码文件头部注释。
+MIT License - See source file headers in subdirectories.
