@@ -1,0 +1,36 @@
+# ============================================================
+# MC 全局网络代理模组 - Forge 模组元数据 (mods.toml)
+# Forge 1.20.1 / loaderVersion 47.x
+# ============================================================
+modLoader="javafml"
+loaderVersion="[47,)"
+license="MIT"
+
+[[mods]]
+modId="mcglobalproxy"
+version="${file.jarVersion}"
+displayName="MC 全局网络代理"
+authors="MC-Global-Proxy Team"
+description='''
+全局捕获 Minecraft 客户端所有网络数据包，并通过代理（SOCKS5 / 自定义 TCP 中继）传输。
+支持流式分片传输解决超大数据包问题；低延迟、高稳定性、纯 TCP 传输。
+'''
+
+# ---- 声明 Mixin 配置文件：让 Forge 在启动时加载 Mixin ----
+[[mixins]]
+config="mcglobalproxy.mixins.json"
+
+# ---- 依赖声明 ----
+[[dependencies.mcglobalproxy]]
+    modId="forge"
+    mandatory=true
+    versionRange="[47,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.mcglobalproxy]]
+    modId="minecraft"
+    mandatory=true
+    versionRange="[1.20.1,1.21)"
+    ordering="NONE"
+    side="CLIENT"

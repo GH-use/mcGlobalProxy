@@ -1,0 +1,34 @@
+# Build outputs
+/build
+/dist
+/*.jar
+*.class
+
+# Gradle
+.gradle/
+build/
+out/
+*.iml
+*.ipr
+*.iws
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Go
+relay/mcproxy-relay*
+relay/binaries/
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.temp

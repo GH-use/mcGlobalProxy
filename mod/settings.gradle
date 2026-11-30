@@ -1,0 +1,20 @@
+// ============================================================
+// MC 全局网络代理模组 - Gradle 设置文件
+// 声明插件仓库（ForgeGradle 与 MixinGradle 需要专用仓库）
+// ============================================================
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        // Forge 官方 Maven 仓库：提供 ForgeGradle 插件
+        maven { url = 'https://maven.minecraftforge.net/' }
+        // SpongePowered 仓库：提供 MixinGradle 插件
+        maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+    }
+}
+
+plugins {
+    // 自动下载匹配的 JDK 工具链（本模组需要 Java 17）
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '0.7.0'
+}
+
+rootProject.name = 'mc-global-proxy'

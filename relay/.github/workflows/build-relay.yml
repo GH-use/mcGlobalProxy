@@ -1,0 +1,214 @@
+name: 构建中转服务端 v2.1 (Go 单二进制、零配置)
+
+on:
+  workflow_dispatch:  # 手动触发
+    inputs:
+      version:
+        description: '版本号 (如 1.0.1)'
+        required: false
+        default: ''
+      go_version:
+        description: 'Go 版本'
+        required: false
+        default: '1.22'
+        type: choice
+        options:
+          - '1.22'
+          - '1.23'
+      build_tags:
+        description: '构建标签 (可选，逗号分隔，如 kcp,quic)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write  # 需要上传 Release 资产
+
+jobs:
+  build:
+    name: 交叉编译构建
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        include:
+          # 默认仅构建 Linux amd64（最常用，构建最快）
+          - goos: linux
+            goarch: amd64
+            artifact_name: mcproxy-relay-linux-amd64
+            enabled: true
+          # Windows amd64 和 Linux arm64 默认不构建（按需开启）
+          - goos: windows
+            goarch: amd64
+            artifact_name: mcproxy-relay-windows-amd64.exe
+            enabled: false
+          - goos: linux
+            goarch: arm64
+            artifact_name: mcproxy-relay-linux-arm64
+            enabled: false
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Go ${{ github.event.inputs.go_version }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ github.event.inputs.go_version }}
+          cache: true
+
+      - name: 显示 Go 版本
+        run: go version
+
+      - name: 编译 ${{ matrix.goos }}/${{ matrix.goarch }}
+        if: matrix.enabled == true
+        run: |
+          TAGS="${{ github.event.inputs.build_tags }}"
+          if [ -n "$TAGS" ]; then
+            TAGS="-tags $TAGS"
+          fi
+          CGO_ENABLED=0 GOOS=${{ matrix.goos }} GOARCH=${{ matrix.goarch }} \
+          go build $TAGS -trimpath -ldflags="-s -w -X main.version=${{ github.event.inputs.version || 'dev' }}" \
+          -o ${{ matrix.artifact_name }} ./relay/cmd/mcproxy-relay
+        working-directory: ./relay
+
+      - name: 验证二进制
+        if: matrix.enabled == true
+        run: |
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            file ${{ matrix.artifact_name }} | grep -q "PE32+ executable"
+          else
+            file ${{ matrix.artifact_name }} | grep -q "ELF"
+          fi
+          echo "✅ ${{ matrix.artifact_name }} 验证通过"
+
+      - name: 上传构建产物
+        if: matrix.enabled == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}
+          retention-days: 30
+
+  release:
+    name: 创建 Release 并发布
+    needs: build
+    if: github.event.inputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 下载所有构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: ./artifacts
+          pattern: mcproxy-relay-*
+          merge-multiple: true
+
+      - name: 列出下载的文件
+        run: ls -la ./artifacts/
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v${{ github.event.inputs.version }}
+          name: MC 中转服务端 v${{ github.event.inputs.version }}
+          draft: false
+          prerelease: false
+          files: |
+            ./artifacts/mcproxy-relay-linux-amd64
+          body: |
+            ## MC 中转服务端 v${{ github.event.inputs.version }}
+            
+            ### 支持平台（默认仅构建 Linux amd64，如需其他平台请在手动触发时启用）
+            - Linux x86_64 (mcproxy-relay-linux-amd64) ✅
+            - Windows x86_64 (mcproxy-relay-windows-amd64.exe) ⏸️ 默认关闭
+            - Linux ARM64 (mcproxy-relay-linux-arm64) ⏸️ 默认关闭
+            
+            ### 核心架构 v2.1（极简版·多路径并发）
+            ```
+            本地电脑（Minecraft + v2rayN/clash）              中转服务器（单进程 mcproxy-relay）
+            ┌─────────────────────────────────┐                ┌─────────────────────────────┐
+            │ 模组 v2.1                       │                │  mcproxy-relay:25580        │
+            │  SOCKS5 客户端                  │──SOCKS5 (7890)─▶│  MCPX v2.1 协议：            │
+            │  socksHost=127.0.0.1            │                │  • TCP/KCP/QUIC 三层并发      │
+            │  socksPort=7890                 │                │  • 自动 RTT 测量与动态切换     │
+            │  relayAuthToken="xxx"           │                │  • zstd 最大压缩率（流式）     │
+            │  multiPathEnabled=true          │                │  • 差分编码默认开启（XOR）     │
+            │                                 │                │  • UDP 转发（广播包/NAT穿透） │
+            │                                 │                │  • 自适应心跳 RTT 测量      │
+            └─────────────────────────────────┘                │      │                      │
+                                                               │      ▼                      │
+                                                               │  真实 MC 服务器             │
+                                                               └─────────────────────────────┘
+            ```
+            **双端零 xray 配置，单命令部署，三传输层并发运行**
+            
+            ### 运行方式（单命令，零配置文件）
+            ```bash
+            # Linux
+            ./mcproxy-relay-linux-amd64 -p 25580 -t "你的强随机令牌" --kcp --quic
+            
+            # Windows
+            ./mcproxy-relay-windows-amd64.exe -p 25580 -t "你的强随机令牌" --kcp --quic
+            ```
+            
+            ### 全部参数（均有合理默认值，`-t` 留空自动生成 32 位随机令牌）
+            | 参数 | 默认值 | 说明 |
+            |------|--------|------|
+            | `-p` | 25580 | **监听端口（TCP/KCP/QUIC 共用同一端口）** |
+            | `-t` | *(自动生成)* | **鉴权令牌（留空自动生成 32 位随机字符串），必须与模组端 relayAuthToken 一致** |
+            | `-d` | 10 | 连接目标 MC 服务器超时（秒） |
+            | `--kcp` | false | **启用 KCP（共用 -p 端口，需 `-tags kcp` 编译）** |
+            | `--quic` | false | **启用 QUIC（共用 -p 端口，需 `-tags quic` 编译）** |
+            | `-quic-cert` | "" | QUIC TLS 证书文件（空=自动生成自签名） |
+            | `-quic-key` | "" | QUIC TLS 私钥文件 |
+            | `-max-sessions` | 10000 | 最大并发会话数 |
+            | `-heartbeat` | 15 | 默认心跳间隔（秒） |
+            | `-chunk` | 32768 | 默认分片大小（字节） |
+            | `-compress` | true | 启用压缩（握手自动协商，zstd 最大压缩率） |
+            | `-udp` | true | 启用 UDP 转发 |
+            | `-delta` | true | 启用差分编码（默认开启，XOR 差分） |
+            | `-low-bw` | false | 低带宽模式（全局默认） |
+            | `-v` | false | 详细日志 |
+            | `-version` | false | 显示版本并退出 |
+            
+            ### 可选构建标签
+            - `kcp`：启用 KCP 支持（依赖 github.com/xtaci/kcp-go/v5）
+            - `quic`：启用 QUIC 支持（依赖 github.com/quic-go/quic-go）
+            - 组合：`-tags "kcp,quic"`
+            
+            ### 模组配置示例 (`.minecraft/config/mcglobalproxy.json`)
+            ```json
+            {
+              "globalEnabled": true,
+              "socksHost": "127.0.0.1",
+              "socksPort": 7890,
+              "socksUsername": "",
+              "socksPassword": "",
+              "relayAuthToken": "与服务端 -t 完全一致的令牌",
+              "chunkSizeBytes": 32768,
+              "heartbeatIntervalSeconds": 15,
+              "udpEnabled": true,
+              "compressionEnabled": true,
+              "transportPreference": 0,
+              "multiPathEnabled": true,
+              "lowBandwidthMode": false,
+              "captureVerboseLog": false,
+              "statsIntervalSeconds": 30,
+              "excludeHosts": ["localhost"],
+              "serverBypass": {}
+            }
+            ```
+            
+            ### 必改项
+            | 字段 | 说明 |
+            |------|------|
+            | `relayAuthToken` | **必须与服务端启动参数 `-t` 完全一致**，否则握手被拒 |
+            | `socksHost` / `socksPort` | 指向你的 SOCKS5 入站（v2rayN 默认 `127.0.0.1:7890`） |
+            
+            ### 本地客户端：仅开启 SOCKS5 代理
+            - **v2rayN**：设置 → 参数设置 → 本地监听端口 **7890**（默认），SOCKS5 入站
+            - **clash/mihomo**：`mixed-port: 7890`，出站配置你的代理节点
+            - **无需任何额外配置**：不需要 dokodemo-door、不需要本地 xray、不需要路由规则
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
