@@ -6,7 +6,6 @@ import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.FormattedCharSequence;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,18 +53,20 @@ public class ServerBypassScreen extends Screen {
         this.addRenderableWidget(this.newAddressEdit);
 
         Button addBtn = Button.builder(
-                Component.literal("添加"),
-                cx + cw - 90, cy, 80, 20,
-                btn -> onAddAddress())
+                Component.literal("添加"))
+                .pos(cx + cw - 90, cy)
+                .size(80, 20)
+                .onPress(btn -> onAddAddress())
                 .create();
         this.addRenderableWidget(addBtn);
         cy += 30;
 
         // 底部按钮
         Button doneBtn = Button.builder(
-                Component.literal("返回"),
-                cx, cy + MAX_VISIBLE * ENTRY_HEIGHT + 10, cw, 20,
-                btn -> onDone())
+                Component.literal("返回"))
+                .pos(cx, cy + MAX_VISIBLE * ENTRY_HEIGHT + 10)
+                .size(cw, 20)
+                .onPress(btn -> onDone())
                 .create();
         this.addRenderableWidget(doneBtn);
     }
@@ -128,10 +129,10 @@ public class ServerBypassScreen extends Screen {
         this.renderBackground();
 
         // 标题
-        drawCenteredString(this.font, this.title, this.width / 2, 15, 0xFFFFFF);
+        drawCenteredString(this.title, this.width / 2, 15, 0xFFFFFF);
 
         // 说明文字
-        drawCenteredString(this.font, "§7绿色 = 走代理（默认）  红色 = 绕过代理直连", this.width / 2, 32, 0xAAAAAA);
+        drawCenteredString("§7绿色 = 走代理（默认）  红色 = 绕过代理直连", this.width / 2, 32, 0xAAAAAA);
 
         // 渲染列表项
         int cx = this.width / 2 - 180;
@@ -142,26 +143,28 @@ public class ServerBypassScreen extends Screen {
             ServerEntry entry = entries.get(i);
             int y = cy + (i - scrollOffset) * ENTRY_HEIGHT;
 
-            // 背景
-            fill(cx, y, cx + cw, y + ENTRY_HEIGHT - 2, (i % 2 == 0) ? 0x33000000 : 0x22000000);
-
             // 地址文字
             String text = entry.address;
             if (this.font.width(text) > cw - 60) {
                 text = this.font.plainSubstrByWidth(text, cw - 60) + "...";
             }
-            this.font.drawInBatch(text, cx + 10, y + 5, 0xFFFFFF, false, this.minecraft.getMainRenderTarget().getMainRenderTarget(), RenderSystem.getModelViewStack().last().pose(), net.minecraft.client.renderer.MultiBufferSource.BufferSource.NULL, true, 0xFFFFFF, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.minecraft.getMainRenderTarget().getMainRenderTarget());
+            this.font.draw(text, cx + 10, y + 5, 0xFFFFFF);
 
             // 勾选框状态（用文字模拟，点击时切换）
             String statusText = entry.bypass ? "§c[绕过代理]" : "§a[走代理]";
-            this.font.drawInBatch(statusText, cx + cw - 120, y + 5, 0xFFFFFF, false, this.minecraft.getMainRenderTarget().getMainRenderTarget(), RenderSystem.getModelViewStack().last().pose(), net.minecraft.client.renderer.MultiBufferSource.BufferSource.NULL, true, 0xFFFFFF, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.minecraft.getMainRenderTarget().getMainRenderTarget());
+            this.font.draw(statusText, cx + cw - 120, y + 5, 0xFFFFFF);
 
             // 删除按钮区域（文字模拟）
             String delText = "§c[删除]";
-            this.font.drawInBatch(delText, cx + cw - 40, y + 5, 0xFFFFFF, false, this.minecraft.getMainRenderTarget().getMainRenderTarget(), RenderSystem.getModelViewStack().last().pose(), net.minecraft.client.renderer.MultiBufferSource.BufferSource.NULL, true, 0xFFFFFF, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.minecraft.getMainRenderTarget().getMainRenderTarget());
+            this.font.draw(delText, cx + cw - 40, y + 5, 0xFFFFFF);
         }
 
         super.render(mouseX, mouseY, partialTicks);
+    }
+
+    private void drawCenteredString(String text, int centerX, int centerY, int color) {
+        int textWidth = this.font.width(text);
+        this.font.draw(text, centerX - textWidth / 2, centerY, color);
     }
 
     @Override

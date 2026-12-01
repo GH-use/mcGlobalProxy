@@ -51,18 +51,19 @@ public abstract class ConnectionMixin {
             at = @At("HEAD")
     )
     private static void mcproxy$beforeConnect(InetSocketAddress address, boolean useEpoll,
-                                              Connection connection,
-                                              CallbackInfoReturnable<ChannelFuture> cir) {
+                                               Connection connection,
+                                               CallbackInfoReturnable<ChannelFuture> cir) {
         try {
-            // address 是 MC 已解析的服务器地址；connection.channel 是即将连接的 channel。
-            // 在 connect 生效前装入代理处理器 -> 后续所有字节经代理传输。
-            Channel channel = connection.channel;
+            // 通过反射获取私有的 channel 字段
+            java.lang.reflect.Field channelField = net.minecraft.network.Connection.class.getDeclaredField("channel");
+            channelField.setAccessible(true);
+            Channel channel = (Channel) channelField.get(connection);
             if (channel != null) {
                 ProxyPipelineInstaller.install(channel, address);
             }
         } catch (Exception e) {
             // 代理安装失败绝不崩溃游戏：降级为直连并记录错误
-            System.err.println("[MC全局代理] 代理安装失败，本次连接将直连：" + e);
+            System.err.println("[MC 全局代理] 代理安装失败，本次连接将直连：" + e);
         }
     }
 

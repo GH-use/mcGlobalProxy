@@ -7,6 +7,10 @@ import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.client.renderer.MultiBufferSource;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.OverlayTexture;
+import com.mojang.blaze3d.vertex.PoseStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -165,26 +169,29 @@ public class ProxyConfigScreen extends Screen {
 
         // ---------- 逐服务器绕过管理按钮 ----------
         this.serverBypassButton = Button.builder(
-                Component.literal("逐服务器绕过代理管理..."),
-                cx, cy, cw, 20,
-                btn -> this.minecraft.setScreen(new ServerBypassScreen(this)))
+                Component.literal("逐服务器绕过代理管理..."))
+                .pos(cx, cy)
+                .size(cw, 20)
+                .onPress(btn -> this.minecraft.setScreen(new ServerBypassScreen(this)))
                 .create();
         this.addRenderableWidget(this.serverBypassButton);
         cy += 28;
 
         // ---------- 保存按钮 ----------
         this.saveButton = Button.builder(
-                Component.literal("保存设置"),
-                cx, cy, cw / 2 - 5, 20,
-                btn -> onSave())
+                Component.literal("保存设置"))
+                .pos(cx, cy)
+                .size(cw / 2 - 5, 20)
+                .onPress(btn -> onSave())
                 .create();
         this.addRenderableWidget(this.saveButton);
 
         // ---------- 完成按钮 ----------
         this.doneButton = Button.builder(
-                Component.literal("完成"),
-                cx + cw / 2 + 5, cy, cw / 2 - 5, 20,
-                btn -> onDone())
+                Component.literal("完成"))
+                .pos(cx + cw / 2 + 5, cy)
+                .size(cw / 2 - 5, 20)
+                .onPress(btn -> onDone())
                 .create();
         this.addRenderableWidget(this.doneButton);
 
@@ -253,26 +260,32 @@ public class ProxyConfigScreen extends Screen {
     }
 
     @Override
-    public void render(int mouseX, int mouseY, float partialTicks) {
-        this.renderBackground();
+    public void render(PoseStack pPoseStack, int mouseX, int mouseY, float partialTick) {
+        this.renderBackground(pPoseStack);
 
         // 标题
-        drawCenteredString(this.font, this.title, this.width / 2, 15, 0xFFFFFF);
+        int textWidth = this.font.width(this.title);
+        int drawX = this.width / 2 - textWidth / 2;
+        this.font.drawInBatch(this.title, drawX, 15, 0xFFFFFF, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xFFFFFF, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
 
         // 全局开关状态提示（红色/绿色）
         ProxyConfig config = ProxyConfig.get();
         String statusText = config.globalEnabled
                 ? "§a全局代理：开启（所有服务器连接均走 SOCKS5 -> 中转服务器，除单独绕过）"
                 : "§c全局代理：关闭（仅做捕获统计，不代理任何连接）";
-        drawCenteredString(this.font, statusText, this.width / 2, 42, 0xFFFFFF);
+        textWidth = this.font.width(statusText);
+        drawX = this.width / 2 - textWidth / 2;
+        this.font.drawInBatch(statusText, drawX, 42, 0xFFFFFF, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xFFFFFF, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
 
         // 说明文字
         String hintText = "§7架构：MC → SOCKS5(v2rayN/clash) → mcproxy-relay → 真实 MC 服务器";
-        drawCenteredString(this.font, hintText, this.width / 2, this.height - 25, 0xAAAAAA);
+        textWidth = this.font.width(hintText);
+        drawX = this.width / 2 - textWidth / 2;
+        this.font.drawInBatch(hintText, drawX, this.height - 25, 0xAAAAAA, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xAAAAAA, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
         String hintText2 = "§7高级特性(KCP/QUIC/zstd/UDP/差分编码/多路径)由 MCPX v2.1 握手自动协商，三层并发 RTT 动态切换";
-        drawCenteredString(this.font, hintText2, this.width / 2, this.height - 12, 0xAAAAAA);
-
-        super.render(mouseX, mouseY, partialTicks);
+        textWidth = this.font.width(hintText2);
+        drawX = this.width / 2 - textWidth / 2;
+        this.font.drawInBatch(hintText2, drawX, this.height - 12, 0xAAAAAA, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xAAAAAA, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
     }
 
     @Override
