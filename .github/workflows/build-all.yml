@@ -93,7 +93,7 @@ jobs:
         if: matrix.type == 'mod'
         run: |
           cd mod
-          gradle build -x runClient --no-daemon --parallel --max-workers=4
+          gradle build -x runClient --no-daemon --parallel --max-workers=4 --info --stacktrace
           JAR=$(find build/libs -name 'mc-global-proxy-*.jar' -not -name '*sources*' -not -name '*javadoc*')
           echo "JAR=$JAR" >> $GITHUB_ENV
           echo "Found JAR: $JAR"
