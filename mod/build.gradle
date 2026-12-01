@@ -72,6 +72,4 @@ jar {
 // 编译任务使用 UTF-8（源码与注释均为中文）
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    options.fork = true
-    options.forkOptions.jvmArgs = ['-Xmx512m', '-Dfile.encoding=UTF-8']
 }
