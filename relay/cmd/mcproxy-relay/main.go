@@ -27,10 +27,8 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/tls"
 	"flag"
 	"fmt"
-	"io"
 	"compress/flate"
 	"log"
 	"math/big"
@@ -770,7 +768,11 @@ func (s *Session) pumpTargetToClient() {
 
 func (s *Session) compress(data []byte) []byte {
 	buf := new(bytes.Buffer)
-	w := flate.NewWriter(buf, flate.BestCompression)
+	w, err := flate.NewWriter(buf, flate.BestCompression)
+	if err != nil {
+		log.Printf("[Session] compress: %v", err)
+		return nil
+	}
 	w.Write(data)
 	w.Close()
 	return buf.Bytes()
