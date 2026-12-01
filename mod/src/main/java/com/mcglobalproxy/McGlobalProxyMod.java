@@ -47,13 +47,13 @@ public class McGlobalProxyMod {
         // 步骤 4：初始化横幅
         LOGGER.info("================================================");
         LOGGER.info("  MC 全局网络代理模组 v1.0.0（Forge 1.20.1）");
-        LOGGER.info("  代理模式: {}  服务器: {}:{}", config.mode, config.proxyHost, config.proxyPort);
+        LOGGER.info("  代理模式: {}  服务器: {}:{}", "SOCKS5", config.socksHost, config.socksPort);
         LOGGER.info("  分片大小: {} 字节  心跳间隔: {} 秒",
                 config.chunkSizeBytes, config.heartbeatIntervalSeconds);
         LOGGER.info("  配置文件: config/mcglobalproxy.json");
         LOGGER.info("================================================");
 
-        if ("relay".equals(config.mode) && "change-me".equals(config.relayAuthToken)) {
+        if ("change-me".equals(config.relayAuthToken)) {
             LOGGER.warn("提醒：正在使用默认鉴权令牌 'change-me'，请修改为与中继服务端一致的值！");
         }
     }
