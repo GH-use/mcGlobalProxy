@@ -413,6 +413,17 @@ func TransportProbePayload(probeID uint32, transportType byte, timestamp uint64)
 	return p
 }
 
+// ParseTransportProbePayload 解析传输层探测载荷
+func ParseTransportProbePayload(payload []byte) (probeID uint32, transportType byte, timestamp uint64, err error) {
+	if len(payload) < 13 {
+		return 0, 0, 0, errors.New("invalid transport probe payload length")
+	}
+	probeID = binary.BigEndian.Uint32(payload[0:4])
+	transportType = payload[4]
+	timestamp = binary.BigEndian.Uint64(payload[5:13])
+	return
+}
+
 // TransportSwitchPayload 构造传输层切换指令
 func TransportSwitchPayload(newTransport byte, reason byte, gracePeriodMs uint32) []byte {
 	p := make([]byte, 6)
@@ -477,18 +488,18 @@ type SessionState struct {
 
 	// 多传输层管理
 	transports    map[byte]*TransportState // key: TransportType
-	primaryTransport byte                  // 当前主传输层
-	backupTransports []byte                 // 备用传输层
-	transportMask  byte                     // 可用传输层位掩码
-	lastSwitch     int64                    // 上次切换时间
-	switchCooldown int64                    // 切换冷却时间（毫秒）
+	PrimaryTransport byte                  // 当前主传输层
+	BackupTransports []byte                 // 备用传输层
+	TransportMask  byte                     // 可用传输层位掩码
+	LastSwitch     int64                    // 上次切换时间
+	SwitchCooldown int64                    // 切换冷却时间（毫秒）
 }
 
 func NewSessionState() *SessionState {
 	return &SessionState{
 		transports:      make(map[byte]*TransportState),
-		transportMask:   0x01, // 默认仅 TCP
-		switchCooldown:  5000, // 5秒冷却
+		TransportMask:   0x01, // 默认仅 TCP
+		SwitchCooldown:  5000, // 5秒冷却
 	}
 }
 
@@ -546,11 +557,11 @@ func (s *SessionState) AddTransport(tType byte, conn interface{}) {
 		Conn:          conn,
 		Active:        true,
 	}
-	s.transportMask |= (1 << tType)
-	if s.primaryTransport == 0 {
-		s.primaryTransport = tType
+	s.TransportMask |= (1 << tType)
+	if s.PrimaryTransport == 0 {
+		s.PrimaryTransport = tType
 	} else {
-		s.backupTransports = append(s.backupTransports, tType)
+		s.BackupTransports = append(s.BackupTransports, tType)
 	}
 }
 
@@ -563,7 +574,7 @@ func (s *SessionState) GetTransport(tType byte) *TransportState {
 func (s *SessionState) GetPrimaryTransport() *TransportState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.transports[s.primaryTransport]
+	return s.transports[s.PrimaryTransport]
 }
 
 func (s *SessionState) UpdateTransportRTT(tType byte, rtt uint32) {
@@ -615,11 +626,11 @@ func (s *SessionState) ShouldSwitch() (bool, byte) {
 	defer s.mu.Unlock()
 
 	now := time.Now().UnixMilli()
-	if now-s.lastSwitch < s.switchCooldown {
+	if now-s.LastSwitch < s.SwitchCooldown {
 		return false, 0
 	}
 
-	primary := s.transports[s.primaryTransport]
+	primary := s.transports[s.PrimaryTransport]
 	if primary == nil {
 		return false, 0
 	}
@@ -627,7 +638,7 @@ func (s *SessionState) ShouldSwitch() (bool, byte) {
 	// 寻找更好的备用传输层
 	var bestBackup byte = 0
 	var bestScore uint32 = primary.Score
-	for _, bt := range s.backupTransports {
+	for _, bt := range s.BackupTransports {
 		if ts := s.transports[bt]; ts != nil && ts.Active {
 			if ts.Score < bestScore {
 				bestScore = ts.Score
@@ -645,28 +656,28 @@ func (s *SessionState) ShouldSwitch() (bool, byte) {
 func (s *SessionState) SwitchPrimaryTransport(newTransport byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	oldPrimary := s.primaryTransport
-	s.primaryTransport = newTransport
+	oldPrimary := s.PrimaryTransport
+	s.PrimaryTransport = newTransport
 
 	// 将旧主传输层加入备用列表
 	found := false
-	for i, bt := range s.backupTransports {
+	for i, bt := range s.BackupTransports {
 		if bt == newTransport {
-			s.backupTransports[i] = oldPrimary
+			s.BackupTransports[i] = oldPrimary
 			found = true
 			break
 		}
 	}
 	if !found && oldPrimary != newTransport {
-		s.backupTransports = append(s.backupTransports, oldPrimary)
+		s.BackupTransports = append(s.BackupTransports, oldPrimary)
 	}
-	s.lastSwitch = time.Now().UnixMilli()
+	s.LastSwitch = time.Now().UnixMilli()
 }
 
 func (s *SessionState) GetTransportMask() byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.transportMask
+	return s.TransportMask
 }
 
 func (s *SessionState) MarkTransportInactive(tType byte) {

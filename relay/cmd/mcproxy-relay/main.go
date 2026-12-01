@@ -25,6 +25,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/tls"
 	"flag"
@@ -317,42 +318,60 @@ func transportTypeName(t byte) string {
 // ============================================================
 
 type Session struct {
-	id           uint64
-	conn         net.Conn
-	state        *mcpx.SessionState // 使用新的多传输层 SessionState
-	target       net.Conn
-	udpConn      *net.UDPConn
-	udpPort      int
-	chunkSize    int
-	heartbeat    int
-	compressDict []byte
-	decompressDict []byte
-	sendSeq      uint32
-	recvSeq      uint32
-	lastSent     []byte
-	lastRecv     []byte
-	udpEnabled   bool
-	deltaEnabled bool
-	lowBandwidth bool
-	closed       atomic.Bool
-	done         chan struct{}
+	id                 uint64
+	conn               net.Conn
+	state              *mcpx.SessionState // 使用新的多传输层 SessionState
+	target             net.Conn
+	udpConn            *net.UDPConn
+	udpPort            int
+	chunkSize          int
+	heartbeat          int
+	compressDict       []byte
+	decompressDict     []byte
+	sendSeq            uint32
+	recvSeq            uint32
+	lastSent           []byte
+	lastRecv           []byte
+	udpEnabled         bool
+	deltaEnabled       bool
+	lowBandwidth       bool
+	closed             atomic.Bool
+	done               chan struct{}
+	verbose            bool
+	token              string
+	defaultChunk       int
+	defaultHB          int
+	compressEnabled    bool
+	dialTimeout        time.Duration
+	totalUpBytes       int64
+	totalDownBytes     int64
+	totalCompressed    int64
 }
 
 func (s *ServerState) handleSession(client net.Conn) {
 	// 初始化多传输层 SessionState
 	sessionState := mcpx.NewSessionState()
-	sessionState.transportMask = s.transportMask
+	sessionState.TransportMask = s.transportMask
 
 	session := &Session{
-		id:           s.newSessionID(),
-		conn:         client,
-		state:        sessionState,
-		chunkSize:    s.defaultChunk,
-		heartbeat:    s.defaultHB,
-		udpEnabled:   s.udpEnabled,
-		deltaEnabled: s.deltaEnabled,
-		lowBandwidth: s.lowBandwidth,
-		done:         make(chan struct{}, 2),
+		id:                 s.newSessionID(),
+		conn:               client,
+		state:              sessionState,
+		chunkSize:          s.defaultChunk,
+		heartbeat:          s.defaultHB,
+		udpEnabled:         s.udpEnabled,
+		deltaEnabled:       s.deltaEnabled,
+		lowBandwidth:       s.lowBandwidth,
+		verbose:            s.verbose,
+		token:              s.token,
+		defaultChunk:       s.defaultChunk,
+		defaultHB:          s.defaultHB,
+		compressEnabled:    s.compressEnabled,
+		done:               make(chan struct{}, 2),
+		dialTimeout:        s.dialTimeout,
+		totalUpBytes:       0,
+		totalDownBytes:     0,
+		totalCompressed:    0,
 	}
 
 	s.registerSession(session)
@@ -393,13 +412,13 @@ func (s *ServerState) handleSession(client net.Conn) {
 func (s *Session) handleHandshake() bool {
 	frame, err := mcpx.ReadFrame(s.conn)
 	if err != nil {
-		if s.state.verbose {
+		if s.verbose {
 			log.Printf("[%d] 读取握手失败: %v", s.id, err)
 		}
 		return false
 	}
 	if frame.Type != mcpx.TypeHandshake {
-		if s.state.verbose {
+		if s.verbose {
 			log.Printf("[%d] 首帧非握手 type=%d", s.id, frame.Type)
 		}
 		mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("首帧必须是握手"))
@@ -407,55 +426,55 @@ func (s *Session) handleHandshake() bool {
 	}
 
 	// 解析握手
-	ver, transportPref, chunkSize, compEnabled, udpEnabled, lowBW, multiPath, gotToken, err := mcpx.ParseHandshakePayload(frame.Payload)
+	ver, transportPref, chunkSize, compEnabled, _, lowBW, _, gotToken, err := mcpx.ParseHandshakePayload(frame.Payload)
 	if err != nil || ver != mcpx.Version {
 		mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("协议版本不符"))
 		return false
 	}
 
 	// 验证令牌
-	if s.state.token != "" && gotToken != s.state.token {
+	if s.token != "" && gotToken != s.token {
 		mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("鉴权令牌错误"))
 		return false
 	}
 
 	// 协商参数
 	s.chunkSize = chunkSize
-	if s.chunkSize > s.state.defaultChunk {
-		s.chunkSize = s.state.defaultChunk
+	if s.chunkSize > s.defaultChunk {
+		s.chunkSize = s.defaultChunk
 	}
 	if s.chunkSize < 1024 {
 		s.chunkSize = 1024
 	}
 
-	s.heartbeat = s.state.defaultHB
+	s.heartbeat = s.defaultHB
 	if s.lowBandwidth || lowBW {
 		s.heartbeat *= 2
 	}
 
 	// 选择传输层
 	transportType := mcpx.TransportTCP
-	if transportPref == mcpx.TransportKCP && (s.state.transportMask&0x02) != 0 {
+	if transportPref == mcpx.TransportKCP && (s.state.TransportMask&0x02) != 0 {
 		transportType = mcpx.TransportKCP
-	} else if transportPref == mcpx.TransportQUIC && (s.state.transportMask&0x04) != 0 {
+	} else if transportPref == mcpx.TransportQUIC && (s.state.TransportMask&0x04) != 0 {
 		transportType = mcpx.TransportQUIC
 	}
 
 	// 压缩字典 ID（占位，实际需集成 zstd）
 	dictID := uint16(0)
-	if s.state.compressEnabled && compEnabled {
+	if s.compressEnabled && compEnabled {
 		dictID = 1 // 简化：使用固定字典 ID
 	}
 
 	// 发送握手成功（包含可用传输层掩码）
-	okPayload := mcpx.HandshakeOKPayload(s.id, transportType, s.chunkSize, s.heartbeat, s.udpEnabled, dictID, s.state.transportMask)
+	okPayload := mcpx.HandshakeOKPayload(s.id, transportType, s.chunkSize, s.heartbeat, s.udpEnabled, dictID, s.state.TransportMask)
 	if err := mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeOK, mcpx.FlagHighPriority, okPayload); err != nil {
 		return false
 	}
 
-	if s.state.verbose {
+	if s.verbose {
 		log.Printf("[%d] 握手成功：传输层=%d, 分片=%d, 心跳=%ds, 压缩=%v, UDP=%v, 字典=%d, 可用传输层=0x%02x",
-			s.id, transportType, s.chunkSize, s.heartbeat, dictID > 0, s.udpEnabled, dictID, s.state.transportMask)
+			s.id, transportType, s.chunkSize, s.heartbeat, dictID > 0, s.udpEnabled, dictID, s.state.TransportMask)
 	}
 
 	return true
@@ -464,7 +483,7 @@ func (s *Session) handleHandshake() bool {
 func (s *Session) handleOpen() bool {
 	frame, err := mcpx.ReadFrame(s.conn)
 	if err != nil || frame.Type != mcpx.TypeOpen {
-		if s.state.verbose {
+		if s.verbose {
 			log.Printf("[%d] 未收到 OPEN 帧: %v", s.id, err)
 		}
 		return false
@@ -477,12 +496,12 @@ func (s *Session) handleOpen() bool {
 	}
 
 	// 连接真实 MC 服务器
-	dialer := net.Dialer{Timeout: s.state.dialTimeout, KeepAlive: 30 * time.Second}
+	dialer := net.Dialer{Timeout: s.dialTimeout, KeepAlive: 30 * time.Second}
 	target, err := dialer.Dial("tcp", net.JoinHostPort(host, fmt.Sprint(port)))
 	if err != nil {
 		msg := fmt.Sprintf("无法连接目标 %s:%d -> %v", host, port, err)
 		mcpx.WriteFrameSimple(s.conn, mcpx.TypeOpenFail, mcpx.FlagHighPriority, []byte(msg))
-		if s.state.verbose {
+		if s.verbose {
 			log.Printf("[%d] %s", s.id, msg)
 		}
 		return false
@@ -510,7 +529,7 @@ func (s *Session) startUDPListener() {
 	addr := &net.UDPAddr{IP: net.IPv4zero, Port: 0}
 	udpConn, err := net.ListenUDP("udp", addr)
 	if err != nil {
-		if s.state.verbose {
+		if s.verbose {
 			log.Printf("[%d] UDP 监听失败: %v", s.id, err)
 		}
 		return
@@ -522,7 +541,7 @@ func (s *Session) startUDPListener() {
 	bindOK := mcpx.UDPBindOKPayload(uint16(s.udpPort))
 	mcpx.WriteFrameSimple(s.conn, mcpx.TypeUDPBindOK, mcpx.FlagHighPriority, bindOK)
 
-	if s.state.verbose {
+	if s.verbose {
 		log.Printf("[%d] UDP 监听启动端口 %d", s.id, s.udpPort)
 	}
 
@@ -534,7 +553,7 @@ func (s *Session) startUDPListener() {
 			if s.closed.Load() {
 				return
 			}
-			if s.state.verbose {
+			if s.verbose {
 				log.Printf("[%d] UDP 读取错误: %v", s.id, err)
 			}
 			return
@@ -546,7 +565,7 @@ func (s *Session) startUDPListener() {
 			udpPayload := mcpx.UDPDataPayload(srcAddr.IP.String(), srcAddr.Port, data)
 			flags := mcpx.FlagUDPFrame | mcpx.FlagHighPriority
 			mcpx.WriteFrame(s.conn, mcpx.TypeUDPData, flags, s.nextSendSeq(), udpPayload)
-			atomic.AddInt64(&s.state.totalUpBytes, int64(n))
+			atomic.AddInt64(&s.totalUpBytes, int64(n))
 		}
 	}
 }
@@ -572,7 +591,7 @@ func (s *Session) pumpClientToTarget() {
 	for {
 		frame, err := mcpx.ReadFrame(s.conn)
 		if err != nil {
-			if !s.closed.Load() && s.state.verbose {
+			if !s.closed.Load() && s.verbose {
 				log.Printf("[%d] 客户端->目标 读取结束: %v", s.id, err)
 			}
 			return
@@ -601,7 +620,7 @@ func (s *Session) pumpClientToTarget() {
 			// 序列号检查
 			if frame.NeedSeq() {
 				if !s.checkRecvSeq(frame.SequenceID) {
-					if s.state.verbose {
+					if s.verbose {
 						log.Printf("[%d] 序列号不匹配: 期望 %d, 收到 %d", s.id, atomic.LoadUint32(&s.recvSeq)-1, frame.SequenceID)
 					}
 				}
@@ -609,18 +628,18 @@ func (s *Session) pumpClientToTarget() {
 
 			if s.target != nil && len(payload) > 0 {
 				if _, err := s.target.Write(payload); err != nil {
-					if s.state.verbose {
+					if s.verbose {
 						log.Printf("[%d] 客户端->目标 写入失败: %v", s.id, err)
 					}
 					return
 				}
-				atomic.AddInt64(&s.state.totalDownBytes, int64(len(payload)))
+				atomic.AddInt64(&s.totalDownBytes, int64(len(payload)))
 			}
 
 		case mcpx.TypePing:
 			// 回显 PONG
 			serverTime := uint64(time.Now().UnixMilli())
-			clientTime, transportType, _ := mcpx.ParsePingPayload(frame.Payload)
+			clientTime, _, transportType, _ := mcpx.ParsePingPayload(frame.Payload)
 			rtt := uint16(time.Since(time.UnixMilli(int64(clientTime))).Milliseconds())
 			
 			// 更新传输层 RTT
@@ -639,7 +658,7 @@ func (s *Session) pumpClientToTarget() {
 				if err == nil {
 					dstAddr := &net.UDPAddr{IP: net.ParseIP(addr), Port: port}
 					s.udpConn.WriteToUDP(data, dstAddr)
-					atomic.AddInt64(&s.state.totalDownBytes, int64(len(data)))
+					atomic.AddInt64(&s.totalDownBytes, int64(len(data)))
 				}
 			}
 
@@ -690,12 +709,12 @@ func (s *Session) pumpTargetToClient() {
 			// 决定是否压缩
 			flags := byte(0)
 			finalPayload := piece
-			if s.state.compressEnabled && len(piece) >= mcpx.CompressionThreshold {
+			if s.compressEnabled && len(piece) >= mcpx.CompressionThreshold {
 				compressed := s.compress(piece)
 				if compressed != nil && len(compressed) < len(piece) {
 					finalPayload = compressed
 					flags |= mcpx.FlagCompressed
-					atomic.AddInt64(&s.state.totalCompressedSaved, int64(len(piece)-len(compressed)))
+					atomic.AddInt64(&s.totalCompressed, int64(len(piece)-len(compressed)))
 				}
 			}
 
@@ -722,26 +741,26 @@ func (s *Session) pumpTargetToClient() {
 			if primaryTransport != nil && primaryTransport.Conn != nil {
 				if conn, ok := primaryTransport.Conn.(net.Conn); ok {
 					if err := mcpx.WriteFrame(conn, mcpx.TypeData, flags, seq, finalPayload); err != nil {
-						if s.state.verbose {
+						if s.verbose {
 							log.Printf("[%d] 目标->客户端 写入失败: %v", s.id, err)
 						}
 						return
 					}
-					atomic.AddInt64(&s.state.totalUpBytes, int64(len(finalPayload)))
+					atomic.AddInt64(&s.totalUpBytes, int64(len(finalPayload)))
 				}
 			} else {
 				// 回退到主 TCP 连接
 				if err := mcpx.WriteFrame(s.conn, mcpx.TypeData, flags, seq, finalPayload); err != nil {
-					if s.state.verbose {
+					if s.verbose {
 						log.Printf("[%d] 目标->客户端 写入失败: %v", s.id, err)
 					}
 					return
 				}
-				atomic.AddInt64(&s.state.totalUpBytes, int64(len(finalPayload)))
+				atomic.AddInt64(&s.totalUpBytes, int64(len(finalPayload)))
 			}
 		}
 		if err != nil {
-			if !s.closed.Load() && s.state.verbose {
+			if !s.closed.Load() && s.verbose {
 				log.Printf("[%d] 目标->客户端 读取结束: %v", s.id, err)
 			}
 			return
@@ -750,33 +769,19 @@ func (s *Session) pumpTargetToClient() {
 }
 
 func (s *Session) compress(data []byte) []byte {
-	// TODO: 集成 github.com/klauspost/compress/zstd (最大压缩率)
-	// 临时使用标准库 Deflate (BEST_COMPRESSION)
-	deflater := newDeflater()
-	defer putDeflater(deflater)
-	deflater.SetInput(data)
-	deflater.Finish()
-	out := make([]byte, len(data)+64)
-	n := deflater.Deflate(out)
-	deflater.Reset()
-	if n < len(data) {
-		return out[:n]
-	}
-	return nil
+	buf := new(bytes.Buffer)
+	w := flate.NewWriter(buf, flate.BestCompression)
+	w.Write(data)
+	w.Close()
+	return buf.Bytes()
 }
 
 func (s *Session) decompress(data []byte) []byte {
-	// TODO: 集成 zstd
-	inflater := newInflater()
-	defer putInflater(inflater)
-	inflater.SetInput(data)
+	r := flate.NewReader(bytes.NewReader(data))
 	out := make([]byte, mcpx.MaxPayload)
-	n, err := inflater.Inflate(out)
-	inflater.Reset()
-	if err == nil {
-		return out[:n]
-	}
-	return nil
+	n, _ := r.Read(out)
+	r.Close()
+	return out[:n]
 }
 
 func (s *Session) deltaEncode(current []byte) []byte {
@@ -860,109 +865,7 @@ func startQUICListener(port int, certFile, keyFile string, state *ServerState) n
 // 标准库压缩池（避免频繁分配）
 // ============================================================
 
-var (
-	deflaterPool = sync.Pool{
-		New: func() any { return newDeflater() },
-	}
-	inflaterPool = sync.Pool{
-		New: func() any { return newInflater() },
-	}
-)
 
-func newDeflater() *compressor {
-	return &compressor{d: newStdlibDeflater()}
-}
-
-func putDeflater(c *compressor) {
-	deflaterPool.Put(c)
-}
-
-func newInflater() *decompressor {
-	return &decompressor{d: newStdlibInflater()}
-}
-
-func putInflater(c *decompressor) {
-	inflaterPool.Put(c)
-}
-
-type compressor struct {
-	d interface {
-		SetInput([]byte)
-		Finish()
-		Deflate([]byte) int
-		Reset()
-	}
-}
-
-type decompressor struct {
-	d interface {
-		SetInput([]byte)
-		Inflate([]byte) (int, error)
-		Reset()
-	}
-}
-
-func newStdlibDeflater() interface {
-	SetInput([]byte)
-	Finish()
-	Deflate([]byte) int
-	Reset()
-} {
-	return &stdlibDeflater{}
-}
-
-func newStdlibInflater() interface {
-	SetInput([]byte)
-	Inflate([]byte) (int, error)
-	Reset()
-} {
-	return &stdlibInflater{}
-}
-
-type stdlibDeflater struct {
-	w *flate.Writer
-}
-
-func (s *stdlibDeflater) SetInput(b []byte)      { s.w.SetInput(b) }
-func (s *stdlibDeflater) Finish()               { s.w.Finish() }
-func (s *stdlibDeflater) Deflate(b []byte) int  { return s.w.Deflate(b) }
-func (s *stdlibDeflater) Reset()                { s.w.Reset() }
-
-type stdlibInflater struct {
-	r *flate.Reader
-}
-
-func (s *stdlibInflater) SetInput(b []byte)        { s.r.SetInput(b) }
-func (s *stdlibInflater) Inflate(b []byte) (int, error) { return s.r.Inflate(b) }
-func (s *stdlibInflater) Reset()                   { s.r.Reset() }
-
-// 使用标准库 compress/flate
-
-
-type compressDeflater struct {
-	w *flate.Writer
-}
-
-func (c *compressDeflater) SetInput(b []byte) {
-	// flate.Writer 不支持 SetInput，需要重新设计
-	// 这里简化：每次压缩创建新 Writer（生产环境应用 zstd）
-}
-
-func (c *compressDeflater) Finish() {}
-
-func (c *compressDeflater) Deflate(dst []byte) int {
-	return 0 // 占位
-}
-
-func (c *compressDeflater) Reset() {}
-
-type compressInflater struct {
-	r *flate.Reader
-}
-
-func (c *compressInflater) SetInput(b []byte) {}
-func (c *compressInflater) Inflate(b []byte) (int, error) { return 0, nil }
-func (c *compressInflater) Reset() {}
 
 // ============================================================
 // 启动横幅
