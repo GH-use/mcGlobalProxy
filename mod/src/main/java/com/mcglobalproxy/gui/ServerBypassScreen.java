@@ -125,11 +125,11 @@ public class ServerBypassScreen extends Screen {
     }
 
     @Override
-    public void render(int mouseX, int mouseY, float partialTicks) {
-        this.renderBackground();
+    public void render(PoseStack pPoseStack, int mouseX, int mouseY, float partialTick) {
+        this.renderBackground(pPoseStack);
 
         // 标题
-        drawCenteredString(this.title, this.width / 2, 15, 0xFFFFFF);
+        drawCenteredString(this.title.getString(), this.width / 2, 15, 0xFFFFFF);
 
         // 说明文字
         drawCenteredString("§7绿色 = 走代理（默认）  红色 = 绕过代理直连", this.width / 2, 32, 0xAAAAAA);
@@ -159,7 +159,7 @@ public class ServerBypassScreen extends Screen {
             this.font.draw(delText, cx + cw - 40, y + 5, 0xFFFFFF);
         }
 
-        super.render(mouseX, mouseY, partialTicks);
+        super.render(pPoseStack, mouseX, mouseY, partialTick);
     }
 
     private void drawCenteredString(String text, int centerX, int centerY, int color) {

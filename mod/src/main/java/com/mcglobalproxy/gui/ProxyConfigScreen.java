@@ -1,16 +1,11 @@
 package com.mcglobalproxy.gui;
 
 import com.mcglobalproxy.config.ProxyConfig;
-import com.mojang.blaze3d.systems.RenderSystem;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.client.renderer.LightTexture;
-import net.minecraft.client.renderer.OverlayTexture;
-import com.mojang.blaze3d.vertex.PoseStack;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -266,7 +261,7 @@ public class ProxyConfigScreen extends Screen {
         // 标题
         int textWidth = this.font.width(this.title);
         int drawX = this.width / 2 - textWidth / 2;
-        this.font.drawInBatch(this.title, drawX, 15, 0xFFFFFF, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xFFFFFF, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
+        this.font.draw(this.title, drawX, 15, 0xFFFFFF);
 
         // 全局开关状态提示（红色/绿色）
         ProxyConfig config = ProxyConfig.get();
@@ -275,17 +270,17 @@ public class ProxyConfigScreen extends Screen {
                 : "§c全局代理：关闭（仅做捕获统计，不代理任何连接）";
         textWidth = this.font.width(statusText);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.drawInBatch(statusText, drawX, 42, 0xFFFFFF, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xFFFFFF, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
+        this.font.draw(statusText, drawX, 42, 0xFFFFFF);
 
         // 说明文字
         String hintText = "§7架构：MC → SOCKS5(v2rayN/clash) → mcproxy-relay → 真实 MC 服务器";
         textWidth = this.font.width(hintText);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.drawInBatch(hintText, drawX, this.height - 25, 0xAAAAAA, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xAAAAAA, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
+        this.font.draw(hintText, drawX, this.height - 25, 0xAAAAAA);
         String hintText2 = "§7高级特性(KCP/QUIC/zstd/UDP/差分编码/多路径)由 MCPX v2.1 握手自动协商，三层并发 RTT 动态切换";
         textWidth = this.font.width(hintText2);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.drawInBatch(hintText2, drawX, this.height - 12, 0xAAAAAA, false, pPoseStack, this.getMainRenderTarget(), this.getBufferSource(), true, 0xAAAAAA, net.minecraft.client.renderer.LightTexture.FULL_BRIGHT, net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY, this.getMainRenderTarget());
+        this.font.draw(hintText2, drawX, this.height - 12, 0xAAAAAA);
     }
 
     @Override

@@ -11,7 +11,7 @@ dist/
 # Gradle
 .gradle/
 gradle-app.setting
-!gradle-wrapper.jar
+gradle/wrapper/gradle-wrapper.jar
 gradlew
 gradlew.bat
 gradle.properties.local

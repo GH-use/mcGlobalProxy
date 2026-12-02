@@ -45,34 +45,21 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Setup Gradle
+      # ========== Mod Build (Forge) ==========
+      - name: Download Gradle Wrapper
         if: matrix.type == 'mod'
-        uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.5'
+        run: |
+          mkdir -p mod/gradle/wrapper
+          cd mod
 
-      - name: Cache dependencies
-        if: matrix.type == 'mod'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.m2
-          key: caches-mod-${{ hashFiles('mod/**') }}
-          restore-keys: |
-            caches-mod-
+          # Download Gradle wrapper files from official 8.5 release
+          curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar
+          curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradlew" > gradlew
+          curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradlew.bat" > gradlew.bat
+          chmod +x gradlew
 
-      - name: Cache dependencies
-        if: matrix.type == 'relay'
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/go/pkg/proxy
-          key: caches-relay-${{ hashFiles('relay/**') }}
-          restore-keys: |
-            caches-relay-
+          echo "✅ Gradle Wrapper downloaded"
+          echo "Files: $(ls -la)"
 
       - name: Setup Java ${{ matrix.java_version }}
         if: matrix.type == 'mod'
@@ -82,29 +69,24 @@ jobs:
           java-version: ${{ matrix.java_version }}
           cache: 'gradle'
 
-      - name: Setup Go ${{ matrix.go_version }}
-        if: matrix.type == 'relay'
-        uses: actions/setup-go@v5
+      - name: Cache Gradle dependencies
+        if: matrix.type == 'mod'
+        uses: actions/cache@v4
         with:
-          go-version: ${{ matrix.go_version }}
-          cache: true
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.m2
+          key: gradle-caches-mod-${{ hashFiles('mod/**', 'mod/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-caches-mod-
 
-      - name: Build mod
+      - name: Build Mod with Gradle Wrapper
         if: matrix.type == 'mod'
         run: |
           cd mod
-          echo "=== Checking gradle wrapper ==="
-          ls -la gradlew 2>/dev/null || echo "No gradlew found"
-          echo "=== Gradle version ==="
-          gradle --version 2>&1 || echo "gradle command failed"
-          echo "=== Java version ==="
-          java -version 2>&1
-          echo "=== JAVA_HOME ==="
-          echo $JAVA_HOME
-          echo "=== PATH ==="
-          echo $PATH
-          echo "=== Starting build ==="
-          gradle build -x runClient --no-daemon --stacktrace 2>&1 | tee build.log
+          echo "=== Building with Gradle Wrapper ==="
+          ./gradlew build -x runClient --no-daemon --stacktrace 2>&1 | tee build.log
           BUILD_RESULT=${PIPESTATUS[0]}
           if [ $BUILD_RESULT -ne 0 ]; then
             echo "=== BUILD FAILED ==="
@@ -126,13 +108,54 @@ jobs:
             mod/build.gradle
           retention-days: 5
 
-      - name: Build relay
+      # ========== Relay Build (Go) ==========
+      - name: Cache Go dependencies
+        if: matrix.type == 'relay'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/go/pkg/proxy
+          key: go-caches-relay-${{ hashFiles('relay/**') }}
+          restore-keys: |
+            go-caches-relay-
+
+      - name: Setup Go ${{ matrix.go_version }}
+        if: matrix.type == 'relay'
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go_version }}
+          cache: true
+
+      - name: Tidy and Verify Go module
+        if: matrix.type == 'relay'
+        run: |
+          cd relay
+          echo "=== Setting Go cache to avoid sandbox issues ==="
+          export GOCACHE=$(pwd)/.go-cache
+          mkdir -p $GOCACHE
+
+          echo "=== Tidy Go module ==="
+          go mod tidy
+          echo "=== Download Go module dependencies ==="
+          go mod download
+          echo "=== Verify Go module ==="
+          go mod verify
+
+          echo "=== Go module status ==="
+          go list -m all || true
+
+          echo "✅ Go dependencies ready"
+
+      - name: Build Relay with Go
         if: matrix.type == 'relay'
         run: |
           cd relay
           go build -tags "kcp,quic" -trimpath -ldflags "-s -w -X main.version=${{ github.event.inputs.version }} -X main.buildTime=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" -o mcproxy-relay ./cmd/mcproxy-relay
           echo "Built Relay binary"
+          ls -lh mcproxy-relay
 
+      # ========== Release Artifacts ==========
       - name: Upload mod artifact
         if: matrix.type == 'mod'
         uses: actions/upload-artifact@v4
@@ -149,6 +172,7 @@ jobs:
           path: relay/mcproxy-relay
           retention-days: 30
 
+      # ========== Create Release (if version provided) ==========
       - name: Download artifacts for release
         if: github.event.inputs.version != '' && matrix.type == 'relay'
         uses: actions/download-artifact@v4
