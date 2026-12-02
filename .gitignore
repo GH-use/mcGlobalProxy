@@ -1,34 +1,94 @@
 # Build outputs
-/build
-/dist
-/*.jar
-*.class
+build/
+dist/
+*.jar
+!src/**/*.jar
+*.war
+*.ear
+*.zip
+*.tar.gz
 
 # Gradle
 .gradle/
-build/
-out/
-*.iml
-*.ipr
-*.iws
+gradle-app.setting
+!gradle-wrapper.jar
+gradlew
+gradlew.bat
+gradle.properties.local
+
+# Go
+.go-build-cache/
+go.work
+*.exe
 
 # IDE
 .idea/
+*.iml
+*.iws
+*.ipr
 .vscode/
-*.swp
-*.swo
+.classpath
+.project
+.settings/
+*.sublime-workspace
+*.sublime-project
 
 # OS
 .DS_Store
 Thumbs.db
-
-# Go
-relay/mcproxy-relay*
-relay/binaries/
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
 
 # Logs
 *.log
+logs/
+mod-logs/
+mod-build-logs/
 
-# Temporary files
+# Local config
+local.properties
+gradle.properties.local
+*.properties.local
+
+# Java
+*.class
+*.classpath
+*.project
+
+# Eclipse
+bin/
+
+# IntelliJ
+out/
+*.ipr
+*.iml
+*.iws
+
+# VS Code
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# macOS
+*.swp
+*.swo
+*~
+
+# Windows
+*.lnk
+
+# Test
+test-results/
+
+# Coverage
+jacoco/
+
+# Misc
+*.orig
+*.rej
+*.bak
 *.tmp
 *.temp
