@@ -70,19 +70,17 @@ jobs:
 
       - name: Build Mod with Gradle Wrapper
         run: |
-          cd mod
           echo "=== Building with Gradle Wrapper ==="
-          ./gradlew build -x runClient --no-daemon --stacktrace 2>&1 | tee build.log
+          ./mod/gradlew build -x runClient --no-daemon --stacktrace 2>&1 | tee mod/build.log
           BUILD_RESULT=${PIPESTATUS[0]}
           if [ $BUILD_RESULT -ne 0 ]; then
             echo "=== BUILD FAILED ==="
-            cat build.log
+            cat mod/build.log
             exit 1
           fi
-          # Get absolute path to the JAR file
-          JAR=$(ls build/libs/mc-global-proxy-*.jar | head -1)
-          echo "JAR=$(pwd)/$JAR" >> $GITHUB_ENV
-          echo "Found JAR: $(pwd)/$JAR"
+          JAR="mod/build/libs/mc-global-proxy-1.0.0.jar"
+          echo "JAR=$JAR" >> $GITHUB_ENV
+          echo "Found JAR: $JAR"
 
       - name: Upload build log on failure
         if: failure()
