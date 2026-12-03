@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version (e.g., 1.0.1)'
+        description: 'Version (e.g., 2.1.2)'
         required: true
-        default: ''
+        default: '2.1.2'
       java_version:
         description: 'Java version'
         required: false
@@ -28,49 +28,36 @@ permissions:
   contents: write
 
 jobs:
-  build:
+  build-mod:
+    name: Build Mod
     runs-on: ubuntu-latest
-
-    strategy:
-      matrix:
-        include:
-          - type: mod
-            java_version: ${{ github.event.inputs.java_version }}
-            go_version: ${{ github.event.inputs.go_version }}
-          - type: relay
-            java_version: ${{ github.event.inputs.java_version }}
-            go_version: ${{ github.event.inputs.go_version }}
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # ========== Mod Build (Forge) ==========
       - name: Download Gradle Wrapper
-        if: matrix.type == 'mod'
         run: |
           mkdir -p mod/gradle/wrapper
           cd mod
-
+          
           # Download Gradle wrapper files from official 8.5 release
           curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar
           curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradlew" > gradlew
           curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradlew.bat" > gradlew.bat
           chmod +x gradlew
-
+          
           echo "✅ Gradle Wrapper downloaded"
           echo "Files: $(ls -la)"
 
-      - name: Setup Java ${{ matrix.java_version }}
-        if: matrix.type == 'mod'
+      - name: Setup Java ${{ github.event.inputs.java_version }}
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: ${{ matrix.java_version }}
+          java-version: ${{ github.event.inputs.java_version }}
           cache: 'gradle'
 
       - name: Cache Gradle dependencies
-        if: matrix.type == 'mod'
         uses: actions/cache@v4
         with:
           path: |
@@ -82,7 +69,6 @@ jobs:
             gradle-caches-mod-
 
       - name: Build Mod with Gradle Wrapper
-        if: matrix.type == 'mod'
         run: |
           cd mod
           echo "=== Building with Gradle Wrapper ==="
@@ -98,7 +84,7 @@ jobs:
           echo "Found JAR: $JAR"
 
       - name: Upload build log on failure
-        if: failure() && matrix.type == 'mod'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: mod-build-logs
@@ -108,9 +94,22 @@ jobs:
             mod/build.gradle
           retention-days: 5
 
-      # ========== Relay Build (Go) ==========
+      - name: Upload mod artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mod-jar
+          path: ${{ env.JAR }}
+          retention-days: 30
+
+  build-relay:
+    name: Build Relay
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
       - name: Cache Go dependencies
-        if: matrix.type == 'relay'
         uses: actions/cache@v4
         with:
           path: |
@@ -120,75 +119,68 @@ jobs:
           restore-keys: |
             go-caches-relay-
 
-      - name: Setup Go ${{ matrix.go_version }}
-        if: matrix.type == 'relay'
+      - name: Setup Go ${{ github.event.inputs.go_version }}
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go_version }}
+          go-version: ${{ github.event.inputs.go_version }}
           cache: true
 
       - name: Tidy and Verify Go module
-        if: matrix.type == 'relay'
         run: |
           cd relay
           echo "=== Setting Go cache to avoid sandbox issues ==="
           export GOCACHE=$(pwd)/.go-cache
           mkdir -p $GOCACHE
-
+          
           echo "=== Tidy Go module ==="
           go mod tidy
           echo "=== Download Go module dependencies ==="
           go mod download
           echo "=== Verify Go module ==="
           go mod verify
-
+          
           echo "=== Go module status ==="
           go list -m all || true
-
+          
           echo "✅ Go dependencies ready"
 
       - name: Build Relay with Go
-        if: matrix.type == 'relay'
         run: |
           cd relay
           go build -tags "kcp,quic" -trimpath -ldflags "-s -w -X main.version=${{ github.event.inputs.version }} -X main.buildTime=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" -o mcproxy-relay ./cmd/mcproxy-relay
           echo "Built Relay binary"
           ls -lh mcproxy-relay
 
-      # ========== Release Artifacts ==========
-      - name: Upload mod artifact
-        if: matrix.type == 'mod'
-        uses: actions/upload-artifact@v4
-        with:
-          name: mod-jar
-          path: ${{ env.JAR }}
-          retention-days: 30
-
       - name: Upload relay artifact
-        if: matrix.type == 'relay'
         uses: actions/upload-artifact@v4
         with:
           name: relay-binary
           path: relay/mcproxy-relay
           retention-days: 30
 
-      # ========== Create Release (if version provided) ==========
-      - name: Download artifacts for release (relay only)
-        if: github.event.inputs.version != '' && matrix.type == 'relay'
-        uses: actions/download-artifact@v4
-        with:
-          name: relay-binary
-          path: ./artifacts
+  release:
+    name: Create Release
+    needs: [build-mod, build-relay]
+    runs-on: ubuntu-latest
+    if: github.event.inputs.version != ''
 
-      - name: Download mod artifact for release
-        if: github.event.inputs.version != '' && matrix.type == 'relay'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download mod artifact
         uses: actions/download-artifact@v4
         with:
           name: mod-jar
-          path: ./artifacts
+          path: ./artifacts/mod
+
+      - name: Download relay artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: relay-binary
+          path: ./artifacts/relay
 
       - name: Create Release
-        if: github.event.inputs.version != '' && matrix.type == 'relay'
         uses: softprops/action-gh-release@v1
         with:
           tag_name: v${{ github.event.inputs.version }}
