@@ -79,9 +79,10 @@ jobs:
             cat build.log
             exit 1
           fi
-          JAR=$(find build/libs -name 'mc-global-proxy-*.jar' -not -name '*sources*' -not -name '*javadoc*')
-          echo "JAR=$JAR" >> $GITHUB_ENV
-          echo "Found JAR: $JAR"
+          # Get absolute path to the JAR file
+          JAR=$(ls build/libs/mc-global-proxy-*.jar | head -1)
+          echo "JAR=$(pwd)/$JAR" >> $GITHUB_ENV
+          echo "Found JAR: $(pwd)/$JAR"
 
       - name: Upload build log on failure
         if: failure()
