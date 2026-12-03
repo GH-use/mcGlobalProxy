@@ -290,7 +290,7 @@ public class ProxyConfigScreen extends Screen {
         // 标题
         int textWidth = this.font.width(this.title);
         int drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(this.title, drawX, 15, 0xFFFFFF);
+        this.font.draw(pPoseStack, this.title, drawX, 15, 0xFFFFFF);
 
         // 全局开关状态提示（红色/绿色）
         ProxyConfig config = ProxyConfig.get();
@@ -299,17 +299,17 @@ public class ProxyConfigScreen extends Screen {
                 : "§c全局代理：关闭（仅做捕获统计，不代理任何连接）";
         textWidth = this.font.width(statusText);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(statusText, drawX, 42, 0xFFFFFF);
+        this.font.draw(pPoseStack, statusText, drawX, 42, 0xFFFFFF);
 
         // 说明文字
         String hintText = "§7架构：MC → SOCKS5(v2rayN/clash) → mcproxy-relay → 真实 MC 服务器";
         textWidth = this.font.width(hintText);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(hintText, drawX, this.height - 25, 0xAAAAAA);
+        this.font.draw(pPoseStack, hintText, drawX, this.height - 25, 0xAAAAAA);
         String hintText2 = "§7高级特性(KCP/QUIC/zstd/UDP/差分编码/多路径)由 MCPX v2.1 握手自动协商，三层并发 RTT 动态切换";
         textWidth = this.font.width(hintText2);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(hintText2, drawX, this.height - 12, 0xAAAAAA);
+        this.font.draw(pPoseStack, hintText2, drawX, this.height - 12, 0xAAAAAA);
     }
 
     @Override
