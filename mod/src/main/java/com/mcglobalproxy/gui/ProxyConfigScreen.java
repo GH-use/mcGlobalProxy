@@ -5,7 +5,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import com.mojang.blaze3d.vertex.PoseStack;
-import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
@@ -61,14 +60,18 @@ public class ProxyConfigScreen extends Screen {
         int ch = 20;
 
         // ---------- 全局代理开关 ----------
-        this.globalEnabledCheck = new Checkbox(cx, cy, cw, ch,
+        final Checkbox[] check = new Checkbox[1];
+        check[0] = new Checkbox(cx, cy, cw, ch,
                 Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"),
-                () -> config.globalEnabled);
-        this.globalEnabledCheck.setOnPress(p -> {
-            config.globalEnabled = !config.globalEnabled;
-            this.globalEnabledCheck.setMessage(Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"));
-            LOGGER.info("全局代理开关切换：{}", config.globalEnabled ? "开启" : "关闭");
-        });
+                config.globalEnabled) {
+            @Override
+            public void onClick(double mouseX, double mouseY) {
+                config.globalEnabled = !config.globalEnabled;
+                this.setMessage(Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"));
+                LOGGER.info("全局代理开关切换：{}", config.globalEnabled ? "开启" : "关闭");
+            }
+        };
+        this.globalEnabledCheck = check[0];
         this.addRenderableWidget(this.globalEnabledCheck);
         cy += 30;
 
@@ -129,63 +132,92 @@ public class ProxyConfigScreen extends Screen {
         cy += 26;
 
         // ---------- 高级特性开关 ----------
-        this.compressionCheck = new Checkbox(cx, cy, cw, ch,
+        // Compression check
+        final Checkbox[] compressCheck = new Checkbox[1];
+        compressCheck[0] = new Checkbox(cx, cy, cw, ch,
                 Component.literal("zstd 压缩（默认开启，阈值 256B，最大压缩率）"),
-                () -> config.compressionEnabled);
-        this.compressionCheck.setOnPress(p -> {
-            config.compressionEnabled = !config.compressionEnabled;
-            this.compressionCheck.setMessage(Component.literal(config.compressionEnabled ? "zstd 压缩：开启" : "zstd 压缩：关闭"));
-        });
+                config.compressionEnabled) {
+            @Override
+            public void onClick(double mouseX, double mouseY) {
+                config.compressionEnabled = !config.compressionEnabled;
+                this.setMessage(Component.literal(config.compressionEnabled ? "zstd 压缩：开启" : "zstd 压缩：关闭"));
+            }
+        };
+        this.compressionCheck = compressCheck[0];
         this.addRenderableWidget(this.compressionCheck);
         cy += 24;
 
-        this.udpCheck = new Checkbox(cx, cy, cw, ch,
+        // UDP check
+        final Checkbox[] udpCheck = new Checkbox[1];
+        udpCheck[0] = new Checkbox(cx, cy, cw, ch,
                 Component.literal("UDP 转发（语音、广播包、NAT 穿透）"),
-                () -> config.udpEnabled);
-        this.udpCheck.setOnPress(p -> {
-            config.udpEnabled = !config.udpEnabled;
-            this.udpCheck.setMessage(Component.literal(config.udpEnabled ? "UDP 转发：开启" : "UDP 转发：关闭"));
-        });
+                config.udpEnabled) {
+            @Override
+            public void onClick(double mouseX, double mouseY) {
+                config.udpEnabled = !config.udpEnabled;
+                this.setMessage(Component.literal(config.udpEnabled ? "UDP 转发：开启" : "UDP 转发：关闭"));
+            }
+        };
+        this.udpCheck = udpCheck[0];
         this.addRenderableWidget(this.udpCheck);
         cy += 24;
 
-        this.multiPathCheck = new Checkbox(cx, cy, cw, ch,
+        // Multi-path check
+        final Checkbox[] multiPathCheck = new Checkbox[1];
+        multiPathCheck[0] = new Checkbox(cx, cy, cw, ch,
                 Component.literal("多路径并发（TCP/KCP/QUIC 同时运行，自动 RTT 切换）"),
-                () -> config.multiPathEnabled);
-        this.multiPathCheck.setOnPress(p -> {
-            config.multiPathEnabled = !config.multiPathEnabled;
-            this.multiPathCheck.setMessage(Component.literal(config.multiPathEnabled ? "多路径并发：开启" : "多路径并发：关闭"));
-        });
+                config.multiPathEnabled) {
+            @Override
+            public void onClick(double mouseX, double mouseY) {
+                config.multiPathEnabled = !config.multiPathEnabled;
+                this.setMessage(Component.literal(config.multiPathEnabled ? "多路径并发：开启" : "多路径并发：关闭"));
+            }
+        };
+        this.multiPathCheck = multiPathCheck[0];
         this.addRenderableWidget(this.multiPathCheck);
         cy += 24;
 
-        this.lowBandwidthCheck = new Checkbox(cx, cy, cw, ch,
+        // Low bandwidth check
+        final Checkbox[] lowBandwidthCheck = new Checkbox[1];
+        lowBandwidthCheck[0] = new Checkbox(cx, cy, cw, ch,
                 Component.literal("低带宽模式（减少心跳、强制差分编码、选择性丢包）"),
-                () -> config.lowBandwidthMode);
-        this.lowBandwidthCheck.setOnPress(p -> {
-            config.lowBandwidthMode = !config.lowBandwidthMode;
-            this.lowBandwidthCheck.setMessage(Component.literal(config.lowBandwidthMode ? "低带宽模式：开启" : "低带宽模式：关闭"));
-        });
+                config.lowBandwidthMode) {
+            @Override
+            public void onClick(double mouseX, double mouseY) {
+                config.lowBandwidthMode = !config.lowBandwidthMode;
+                this.setMessage(Component.literal(config.lowBandwidthMode ? "低带宽模式：开启" : "低带宽模式：关闭"));
+            }
+        };
+        this.lowBandwidthCheck = lowBandwidthCheck[0];
         this.addRenderableWidget(this.lowBandwidthCheck);
         cy += 32;
 
         // ---------- 逐服务器绕过管理按钮 ----------
-        this.serverBypassButton = new Button(cx, cy, cw, 20,
-                Component.literal("逐服务器绕过代理管理..."),
-                btn -> this.minecraft.setScreen(new ServerBypassScreen(this)));
+        this.serverBypassButton = Button.builder(
+                Component.literal("逐服务器绕过代理管理..."))
+                .pos(cx, cy)
+                .size(cw, 20)
+                .onPress(btn -> this.minecraft.setScreen(new ServerBypassScreen(this)))
+                .create();
         this.addRenderableWidget(this.serverBypassButton);
         cy += 28;
 
         // ---------- 保存按钮 ----------
-        this.saveButton = new Button(cx, cy, cw / 2 - 5, 20,
-                Component.literal("保存设置"),
-                btn -> onSave());
+        this.saveButton = Button.builder(
+                Component.literal("保存设置"))
+                .pos(cx, cy)
+                .size(cw / 2 - 5, 20)
+                .onPress(btn -> onSave())
+                .create();
         this.addRenderableWidget(this.saveButton);
 
         // ---------- 完成按钮 ----------
-        this.doneButton = new Button(cx + cw / 2 + 5, cy, cw / 2 - 5, 20,
-                Component.literal("完成"),
-                btn -> onDone());
+        this.doneButton = Button.builder(
+                Component.literal("完成"))
+                .pos(cx + cw / 2 + 5, cy)
+                .size(cw / 2 - 5, 20)
+                .onPress(btn -> onDone())
+                .create();
         this.addRenderableWidget(this.doneButton);
 
         // 更新全局开关文字
@@ -202,8 +234,7 @@ public class ProxyConfigScreen extends Screen {
     private void onSave() {
         ProxyConfig config = ProxyConfig.get();
 
-        config.globalEnabled = this.globalEnabledCheck.isSelected();
-
+        config.globalEnabled = this.globalEnabledCheck.selected();
         // SOCKS5 设置
         config.socksHost = this.socksHostEdit.getValue().trim();
         try {
@@ -228,10 +259,10 @@ public class ProxyConfigScreen extends Screen {
         }
 
         // 高级特性
-        config.compressionEnabled = this.compressionCheck.isSelected();
-        config.udpEnabled = this.udpCheck.isSelected();
-        config.multiPathEnabled = this.multiPathCheck.isSelected();
-        config.lowBandwidthMode = this.lowBandwidthCheck.isSelected();
+        config.compressionEnabled = this.compressionCheck.selected();
+        config.udpEnabled = this.udpCheck.selected();
+        config.multiPathEnabled = this.multiPathCheck.selected();
+        config.lowBandwidthMode = this.lowBandwidthCheck.selected();
 
         config.sanitize();
         config.save();
@@ -253,13 +284,13 @@ public class ProxyConfigScreen extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics pGuiGraphics, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(pGuiGraphics);
+    public void render(PoseStack pPoseStack, int mouseX, int mouseY, float partialTick) {
+        this.renderBackground(pPoseStack);
 
         // 标题
         int textWidth = this.font.width(this.title);
         int drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(pGuiGraphics, this.title, drawX, 15, 0xFFFFFF);
+        this.font.draw(this.title, drawX, 15, 0xFFFFFF);
 
         // 全局开关状态提示（红色/绿色）
         ProxyConfig config = ProxyConfig.get();
@@ -268,17 +299,17 @@ public class ProxyConfigScreen extends Screen {
                 : "§c全局代理：关闭（仅做捕获统计，不代理任何连接）";
         textWidth = this.font.width(statusText);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(pGuiGraphics, statusText, drawX, 42, 0xFFFFFF);
+        this.font.draw(statusText, drawX, 42, 0xFFFFFF);
 
         // 说明文字
         String hintText = "§7架构：MC → SOCKS5(v2rayN/clash) → mcproxy-relay → 真实 MC 服务器";
         textWidth = this.font.width(hintText);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(pGuiGraphics, hintText, drawX, this.height - 25, 0xAAAAAA);
+        this.font.draw(hintText, drawX, this.height - 25, 0xAAAAAA);
         String hintText2 = "§7高级特性(KCP/QUIC/zstd/UDP/差分编码/多路径)由 MCPX v2.1 握手自动协商，三层并发 RTT 动态切换";
         textWidth = this.font.width(hintText2);
         drawX = this.width / 2 - textWidth / 2;
-        this.font.draw(pGuiGraphics, hintText2, drawX, this.height - 12, 0xAAAAAA);
+        this.font.draw(hintText2, drawX, this.height - 12, 0xAAAAAA);
     }
 
     @Override
