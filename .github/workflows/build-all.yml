@@ -196,7 +196,7 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            ./artifacts/mc-global-proxy-*.jar
+            ./artifacts/mod/build/libs/mc-global-proxy-*.jar
             ./artifacts/relay/mcproxy-relay
           body: |
             ## mcGlobalProxy v${{ github.event.inputs.version }}
