@@ -240,10 +240,10 @@ public class RelayClientHandler extends ChannelDuplexHandler {
 
     private void handleFrame(ChannelHandlerContext ctx, RelayFrame frame) {
         // 简化：实际代码较长，这里处理不同帧类型
-        switch (frame.protocolType) {
-            case TYPE_OPEN -> handleOpen(ctx, frame);
-            case TYPE_PONG -> handlePong(ctx, frame);
-            case TYPE_DATA -> handleData(ctx, frame);
+        switch (frame.type) {
+            case RelayProtocol.TYPE_OPEN -> handleOpen(ctx, frame);
+            case RelayProtocol.TYPE_PONG -> handlePong(ctx, frame);
+            case RelayProtocol.TYPE_DATA -> handleData(ctx, frame);
             // 其他类型
             default -> handleOther(ctx, frame);
         }
@@ -317,7 +317,7 @@ public class RelayClientHandler extends ChannelDuplexHandler {
     }
 
     private void handleOther(ChannelHandlerContext ctx, RelayFrame frame) {
-        LOGGER.debug("收到未处理的帧类型: {}", frame.protocolType);
+        LOGGER.debug("收到未处理的帧类型: {}", frame.type);
     }
 
     // ================= 出站处理 =================
