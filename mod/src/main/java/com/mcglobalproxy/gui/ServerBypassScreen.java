@@ -142,13 +142,13 @@ public class ServerBypassScreen extends Screen {
             int y = cy + (i - scrollOffset) * ENTRY_HEIGHT;
 
             String text = entry.address;
-            this.font.draw(guiGraphics, text, cx + 10, y + 5, 0xFFFFFF);
+            guiGraphics.drawString(this.font, text, cx + 10, y + 5, 0xFFFFFF);
 
             String statusText = entry.bypass ? "§c[绕过代理]" : "§a[走代理]";
-            this.font.draw(guiGraphics, statusText, cx + cw - 120, y + 5, 0xFFFFFF);
+            guiGraphics.drawString(this.font, statusText, cx + cw - 120, y + 5, 0xFFFFFF);
 
             String delText = "§c[删除]";
-            this.font.draw(guiGraphics, delText, cx + cw - 40, y + 5, 0xFFFFFF);
+            guiGraphics.drawString(this.font, delText, cx + cw - 40, y + 5, 0xFFFFFF);
         }
 
         super.render(guiGraphics, mouseX, mouseY, partialTick);

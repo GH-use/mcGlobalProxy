@@ -70,7 +70,7 @@ public class ProxyConfigScreen extends Screen {
                 Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"),
                 config.globalEnabled) {
             @Override
-            public void onClick() {
+            public void onPress() {
                 config.globalEnabled = !config.globalEnabled;
                 this.setMessage(Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"));
                 LOGGER.info("全局代理开关切换：{}", config.globalEnabled ? "开启" : "关闭");
@@ -137,7 +137,7 @@ public class ProxyConfigScreen extends Screen {
                 Component.literal("zstd 压缩（默认开启，阈值 256B，最大压缩率）"),
                 config.compressionEnabled) {
             @Override
-            public void onClick() {
+            public void onPress() {
                 config.compressionEnabled = !config.compressionEnabled;
                 this.setMessage(Component.literal(config.compressionEnabled ? "zstd 压缩：开启" : "zstd 压缩：关闭"));
             }
@@ -151,7 +151,7 @@ public class ProxyConfigScreen extends Screen {
                 Component.literal("UDP 转发（语音、广播包、NAT 穿透）"),
                 config.udpEnabled) {
             @Override
-            public void onClick() {
+            public void onPress() {
                 config.udpEnabled = !config.udpEnabled;
                 this.setMessage(Component.literal(config.udpEnabled ? "UDP 转发：开启" : "UDP 转发：关闭"));
             }
@@ -165,7 +165,7 @@ public class ProxyConfigScreen extends Screen {
                 Component.literal("多路径并发（TCP/KCP/QUIC 同时运行，自动 RTT 切换）"),
                 config.multiPathEnabled) {
             @Override
-            public void onClick() {
+            public void onPress() {
                 config.multiPathEnabled = !config.multiPathEnabled;
                 this.setMessage(Component.literal(config.multiPathEnabled ? "多路径并发：开启" : "多路径并发：关闭"));
             }
@@ -179,7 +179,7 @@ public class ProxyConfigScreen extends Screen {
                 Component.literal("低带宽模式（减少心跳、强制差分编码、选择性丢包）"),
                 config.lowBandwidthMode) {
             @Override
-            public void onClick() {
+            public void onPress() {
                 config.lowBandwidthMode = !config.lowBandwidthMode;
                 this.setMessage(Component.literal(config.lowBandwidthMode ? "低带宽模式：开启" : "低带宽模式：关闭"));
             }
