@@ -361,7 +361,7 @@ public class RelayClientHandler extends ChannelDuplexHandler {
                 if (isLast && total > chunk) {
                     // FLAG_FRAG 标记略
                 }
-                ctx.write(new RelayFrame(RelayProtocol.TYPE_DATA, 0, finalPayload, seq));
+                ctx.write(new RelayFrame(RelayProtocol.TYPE_DATA, (byte) 0, finalPayload, seq));
                 PacketCapture.OUTBOUND_BYTES.addAndGet(finalPayload.length);
                 offset += len;
                 slices++;

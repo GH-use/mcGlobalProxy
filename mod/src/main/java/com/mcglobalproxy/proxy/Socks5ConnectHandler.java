@@ -82,11 +82,11 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
     // ================= 连接拦截 =================
 
     @Override
-    public void connect(ChannelHandlerContext ctx, InetSocketAddress remoteAddress,
-                        ChannelPromise promise) throws Exception {
+    public void connect(ChannelHandlerContext ctx, SocketAddress remoteAddress,
+                        SocketAddress localAddress, ChannelPromise promise) throws Exception {
         // 关键步骤：把对 MC 服务器的 connect 改写为对 SOCKS5 代理的 connect。
         // 真实目标地址暂存在字段里，握手成功后通过 MCPX OPEN 帧传给中转服务器。
-        super.connect(ctx, proxyAddress, promise);
+        super.connect(ctx, proxyAddress, null, promise);
     }
 
     // ================= 握手发送 =================

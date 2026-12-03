@@ -5,6 +5,7 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
 import com.mojang.blaze3d.vertex.PoseStack;
+import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
@@ -18,6 +19,7 @@ import java.util.Map;
  * 逐服务器绕过代理管理界面。
  * 显示已保存的服务器地址列表，每行有勾选框（绿=走代理/红=绕过直连）。
  * 可手动添加/删除地址。
+ * 适配 Minecraft 1.20.1 API
  */
 public class ServerBypassScreen extends Screen {
 
@@ -53,22 +55,16 @@ public class ServerBypassScreen extends Screen {
         this.newAddressEdit.setMaxLength(255);
         this.addRenderableWidget(this.newAddressEdit);
 
-        Button addBtn = Button.builder(
-                Component.literal("添加"))
-                .pos(cx + cw - 90, cy)
-                .size(80, 20)
-                .onPress(btn -> onAddAddress())
-                .create();
+        Button addBtn = new Button(cx + cw - 90, cy, 80, 20,
+                Component.literal("添加"),
+                btn -> onAddAddress());
         this.addRenderableWidget(addBtn);
         cy += 30;
 
         // 底部按钮
-        Button doneBtn = Button.builder(
-                Component.literal("返回"))
-                .pos(cx, cy + MAX_VISIBLE * ENTRY_HEIGHT + 10)
-                .size(cw, 20)
-                .onPress(btn -> onDone())
-                .create();
+        Button doneBtn = new Button(cx, cy + MAX_VISIBLE * ENTRY_HEIGHT + 10, cw, 20,
+                Component.literal("返回"),
+                btn -> onDone());
         this.addRenderableWidget(doneBtn);
     }
 
@@ -126,14 +122,14 @@ public class ServerBypassScreen extends Screen {
     }
 
     @Override
-    public void render(PoseStack pPoseStack, int mouseX, int mouseY, float partialTick) {
-        this.renderBackground(pPoseStack);
+    public void render(GuiGraphics pGuiGraphics, int mouseX, int mouseY, float partialTick) {
+        this.renderBackground(pGuiGraphics);
 
         // 标题
-        drawCenteredString(this.title.getString(), this.width / 2, 15, 0xFFFFFF);
+        drawCenteredString(pGuiGraphics, this.title.getString(), this.width / 2, 15, 0xFFFFFF);
 
         // 说明文字
-        drawCenteredString("§7绿色 = 走代理（默认）  红色 = 绕过代理直连", this.width / 2, 32, 0xAAAAAA);
+        drawCenteredString(pGuiGraphics, "§7绿色 = 走代理（默认）  红色 = 绕过代理直连", this.width / 2, 32, 0xAAAAAA);
 
         // 渲染列表项
         int cx = this.width / 2 - 180;
@@ -149,23 +145,23 @@ public class ServerBypassScreen extends Screen {
             if (this.font.width(text) > cw - 60) {
                 text = this.font.plainSubstrByWidth(text, cw - 60) + "...";
             }
-            this.font.draw(text, cx + 10, y + 5, 0xFFFFFF);
+            this.font.draw(pGuiGraphics, text, cx + 10, y + 5, 0xFFFFFF);
 
             // 勾选框状态（用文字模拟，点击时切换）
             String statusText = entry.bypass ? "§c[绕过代理]" : "§a[走代理]";
-            this.font.draw(statusText, cx + cw - 120, y + 5, 0xFFFFFF);
+            this.font.draw(pGuiGraphics, statusText, cx + cw - 120, y + 5, 0xFFFFFF);
 
             // 删除按钮区域（文字模拟）
             String delText = "§c[删除]";
-            this.font.draw(delText, cx + cw - 40, y + 5, 0xFFFFFF);
+            this.font.draw(pGuiGraphics, delText, cx + cw - 40, y + 5, 0xFFFFFF);
         }
 
-        super.render(pPoseStack, mouseX, mouseY, partialTick);
+        super.render(pGuiGraphics, mouseX, mouseY, partialTick);
     }
 
-    private void drawCenteredString(String text, int centerX, int centerY, int color) {
+    private void drawCenteredString(GuiGraphics pGuiGraphics, String text, int centerX, int centerY, int color) {
         int textWidth = this.font.width(text);
-        this.font.draw(text, centerX - textWidth / 2, centerY, color);
+        this.font.draw(pGuiGraphics, text, centerX - textWidth / 2, centerY, color);
     }
 
     @Override
