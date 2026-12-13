@@ -169,5 +169,16 @@ public final class RelayProtocol {
     /** 路径质量上报 */
     public static final byte TYPE_PATH_QUALITY = 72;
 
+    /**
+     * 客户端 -> 服务端：副传输层（KCP/QUIC）附着到已有会话。
+     * payload: [8B sessionId][1B transportType][2B tokenLen][token]
+     * 与 Go 端 mcpx.TransportAttachPayload 字节布局严格一致。
+     * 本版本服务端仅实现 TCP，会回 ATTACH_OK(status=1) 明确拒绝。
+     */
+    public static final byte TYPE_TRANSPORT_ATTACH = 73;
+
+    /** 服务端 -> 客户端：副传输层附着响应，payload: [1B status] 0=ok 1=denied */
+    public static final byte TYPE_TRANSPORT_ATTACH_OK = 74;
+
     private RelayProtocol() {}
 }

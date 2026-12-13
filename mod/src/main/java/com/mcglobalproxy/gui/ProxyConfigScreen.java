@@ -5,20 +5,22 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.Consumer;
-
 /**
- * MC 全局网络代理模组 v2.1 —— 设置 GUI（多人游戏菜单可调出）。
+ * MC 全局网络代理模组 —— 设置 GUI（多人游戏菜单可调出）。
  * 适配 Minecraft 1.20.1 API
+ *
+ * 布局约束（重要）：
+ *   本界面在最小 GUI 缩放下的逻辑高度只有 240px（854x480 窗口 @ scale 2）。
+ *   所有控件必须在 ~222px 内放完，否则底部按钮会被裁掉、点不到。
+ *   因此采用「双列 + 标签压在输入框上方 10px」的紧凑排布，行距 26px。
+ *
+ * 坐标约定：init() 计算出的各行 y 值同时存进字段，render() 直接复用，
+ * 避免两处各写一套常量后慢慢漂移（旧版就是这样错位的）。
  */
 public class ProxyConfigScreen extends Screen {
 
@@ -35,7 +37,9 @@ public class ProxyConfigScreen extends Screen {
     private EditBox socksUsernameEdit;
     private EditBox socksPasswordEdit;
 
-    // --- 中继设置 ---
+    // --- 中转设置 ---
+    private EditBox relayHostEdit;
+    private EditBox relayPortEdit;
     private EditBox relayTokenEdit;
     private EditBox chunkSizeEdit;
     private EditBox heartbeatEdit;
@@ -50,6 +54,17 @@ public class ProxyConfigScreen extends Screen {
     private Button doneButton;
     private Button serverBypassButton;
 
+    // --- 布局常量（init 时算出，render 复用） ---
+    private int leftX;
+    private int rightX;
+    private int colW;
+    private int row1Y;
+    private int row2Y;
+    private int row3Y;
+    private int row4Y;
+    private int checkRow1Y;
+    private int checkRow2Y;
+
     public ProxyConfigScreen(Screen parent) {
         super(Component.literal("MC 全局网络代理 —— 设置"));
         this.parent = parent;
@@ -59,185 +74,161 @@ public class ProxyConfigScreen extends Screen {
     protected void init() {
         ProxyConfig config = ProxyConfig.get();
 
-        int cx = this.width / 2 - 150;
-        int cy = 60;
-        int cw = 300;
-        int ch = 20;
+        this.leftX = this.width / 2 - 170;
+        this.rightX = this.width / 2 + 5;
+        int fullW = 340;
+        this.colW = 165;
 
-        // --- 全局开关 ---
-        final Checkbox[] check = new Checkbox[1];
-        check[0] = new Checkbox(cx, cy, cw, ch,
+        int y = 24;
+
+        // --- 全局开关（整行） ---
+        this.globalEnabledCheck = new Checkbox(this.leftX, y, fullW, 20,
                 Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"),
                 config.globalEnabled) {
             @Override
             public void onPress() {
-                super.onPress(); // 必须调用：由父类翻转 Checkbox.selected，否则状态永不改变
-                config.globalEnabled = !config.globalEnabled;
-                this.setMessage(Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"));
-                LOGGER.info("全局代理开关切换：{}", config.globalEnabled ? "开启" : "关闭");
+                // 父类 onPress() 会翻转本控件的 selected，必须先调它，
+                // 再读 this.selected() 回写配置。旧版用 !config.globalEnabled
+                // 手工取反，与控件状态是两条独立的事实来源，必然分叉。
+                super.onPress();
+                config.globalEnabled = this.selected();
+                this.setMessage(Component.literal(
+                        config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"));
             }
         };
-        this.globalEnabledCheck = check[0];
         this.addRenderableWidget(this.globalEnabledCheck);
-        cy += 30;
 
-        // --- SOCKS5 设置 ---
-        this.socksHostEdit = new EditBox(this.font, cx, cy, cw, 20,
-                Component.literal("SOCKS5 代理地址 (默认 127.0.0.1)"));
-        this.socksHostEdit.setValue(config.socksHost.isEmpty() ? "127.0.0.1" : config.socksHost);
+        // --- 第 1 行：SOCKS5 地址 / 端口 ---
+        this.row1Y = y + 28;
+        this.socksHostEdit = new EditBox(this.font, this.leftX, this.row1Y + 10, this.colW, 18,
+                Component.literal("SOCKS5 代理地址"));
+        this.socksHostEdit.setValue(config.socksHost == null ? "" : config.socksHost);
         this.socksHostEdit.setMaxLength(255);
         this.addRenderableWidget(this.socksHostEdit);
-        cy += 26;
 
-        this.socksPortEdit = new EditBox(this.font, cx, cy, cw, 20,
-                Component.literal("SOCKS5 代理端口 (默认 7890)"));
+        this.socksPortEdit = new EditBox(this.font, this.rightX, this.row1Y + 10, this.colW, 18,
+                Component.literal("SOCKS5 代理端口"));
         this.socksPortEdit.setValue(config.socksPort > 0 ? String.valueOf(config.socksPort) : "7890");
         this.socksPortEdit.setMaxLength(6);
         this.addRenderableWidget(this.socksPortEdit);
-        cy += 26;
 
-        this.socksUsernameEdit = new EditBox(this.font, cx, cy, cw, 20,
-                Component.literal("SOCKS5 用户名（可选）"));
-        this.socksUsernameEdit.setValue(config.socksUsername);
+        // --- 第 2 行：SOCKS5 认证 ---
+        this.row2Y = this.row1Y + 26;
+        this.socksUsernameEdit = new EditBox(this.font, this.leftX, this.row2Y + 10, this.colW, 18,
+                Component.literal("SOCKS5 用户名"));
+        this.socksUsernameEdit.setValue(config.socksUsername == null ? "" : config.socksUsername);
         this.socksUsernameEdit.setMaxLength(128);
         this.addRenderableWidget(this.socksUsernameEdit);
-        cy += 26;
 
-        this.socksPasswordEdit = new EditBox(this.font, cx, cy, cw, 20,
-                Component.literal("SOCKS5 密码（可选）"));
-        this.socksPasswordEdit.setValue(config.socksPassword);
+        this.socksPasswordEdit = new EditBox(this.font, this.rightX, this.row2Y + 10, this.colW, 18,
+                Component.literal("SOCKS5 密码"));
+        this.socksPasswordEdit.setValue(config.socksPassword == null ? "" : config.socksPassword);
         this.socksPasswordEdit.setMaxLength(128);
         this.addRenderableWidget(this.socksPasswordEdit);
-        cy += 32;
 
-        // --- 中继设置 ---
-        this.relayTokenEdit = new EditBox(this.font, cx, cy, cw, 20,
-                Component.literal("中继鉴权令牌 (必填，需与服务端一致)"));
-        this.relayTokenEdit.setValue(config.relayAuthToken);
+        // --- 第 3 行：中转服务器地址 / 端口 ---
+        this.row3Y = this.row2Y + 26;
+        this.relayHostEdit = new EditBox(this.font, this.leftX, this.row3Y + 10, this.colW, 18,
+                Component.literal("中转服务器地址"));
+        this.relayHostEdit.setValue(
+                config.relayHost == null || config.relayHost.isBlank() ? "127.0.0.1" : config.relayHost);
+        this.relayHostEdit.setMaxLength(255);
+        this.addRenderableWidget(this.relayHostEdit);
+
+        this.relayPortEdit = new EditBox(this.font, this.rightX, this.row3Y + 10, this.colW, 18,
+                Component.literal("中转服务器端口"));
+        this.relayPortEdit.setValue(config.relayPort > 0 ? String.valueOf(config.relayPort) : "25580");
+        this.relayPortEdit.setMaxLength(6);
+        this.addRenderableWidget(this.relayPortEdit);
+
+        // --- 第 4 行：鉴权令牌 / 分片+心跳 ---
+        this.row4Y = this.row3Y + 26;
+        this.relayTokenEdit = new EditBox(this.font, this.leftX, this.row4Y + 10, this.colW, 18,
+                Component.literal("中继鉴权令牌"));
+        this.relayTokenEdit.setValue(config.relayAuthToken == null ? "" : config.relayAuthToken);
         this.relayTokenEdit.setMaxLength(256);
         this.addRenderableWidget(this.relayTokenEdit);
-        cy += 26;
 
-        this.chunkSizeEdit = new EditBox(this.font, cx, cy, cw, 20,
-                Component.literal("分片大小（字节，默认 32768，握手协商取最小值）"));
+        int halfW = (this.colW - 5) / 2;
+        this.chunkSizeEdit = new EditBox(this.font, this.rightX, this.row4Y + 10, halfW, 18,
+                Component.literal("分片字节"));
         this.chunkSizeEdit.setValue(String.valueOf(config.chunkSizeBytes));
         this.chunkSizeEdit.setMaxLength(10);
         this.addRenderableWidget(this.chunkSizeEdit);
-        cy += 26;
 
-        this.heartbeatEdit = new EditBox(this.font, cx, cy, cw, 20,
-                Component.literal("心跳间隔（秒，默认 15，自适应调整）"));
+        this.heartbeatEdit = new EditBox(this.font, this.rightX + halfW + 5, this.row4Y + 10,
+                this.colW - halfW - 5, 18, Component.literal("心跳秒"));
         this.heartbeatEdit.setValue(String.valueOf(config.heartbeatIntervalSeconds));
         this.heartbeatEdit.setMaxLength(5);
         this.addRenderableWidget(this.heartbeatEdit);
-        cy += 26;
 
-        // --- 高级特性 ---
-        final Checkbox[] compressCheck = new Checkbox[1];
-        compressCheck[0] = new Checkbox(cx, cy, cw, ch,
-                Component.literal("zstd 压缩（默认开启，阈值 256B，最大压缩率）"),
-                config.compressionEnabled) {
+        // --- 高级特性（双列复选框，2 行） ---
+        // 说明：差分编码（delta）已从协议中移除（原实现数学上永不生效，
+        // 且解码基准不更新会产出乱码），因此这里不提供开关，避免给出
+        // 「打开就能省流量」的假承诺。Zstd 压缩本身已覆盖同类收益。
+        this.checkRow1Y = this.row4Y + 28;
+        this.compressionCheck = new Checkbox(this.leftX, this.checkRow1Y, this.colW, 20,
+                Component.literal("Zstd 压缩"), config.compressionEnabled) {
             @Override
             public void onPress() {
                 super.onPress();
-                config.compressionEnabled = !config.compressionEnabled;
-                this.setMessage(Component.literal(config.compressionEnabled ? "zstd 压缩：开启" : "zstd 压缩：关闭"));
             }
         };
-        this.compressionCheck = compressCheck[0];
         this.addRenderableWidget(this.compressionCheck);
-        cy += 24;
 
-        final Checkbox[] udpCheck = new Checkbox[1];
-        udpCheck[0] = new Checkbox(cx, cy, cw, ch,
-                Component.literal("UDP 转发（语音、广播包、NAT 穿透）"),
-                config.udpEnabled) {
+        this.udpCheck = new Checkbox(this.rightX, this.checkRow1Y, this.colW, 20,
+                Component.literal("UDP 转发"), config.udpEnabled) {
             @Override
             public void onPress() {
                 super.onPress();
-                config.udpEnabled = !config.udpEnabled;
-                this.setMessage(Component.literal(config.udpEnabled ? "UDP 转发：开启" : "UDP 转发：关闭"));
             }
         };
-        this.udpCheck = udpCheck[0];
         this.addRenderableWidget(this.udpCheck);
-        cy += 24;
 
-        final Checkbox[] multiPathCheck = new Checkbox[1];
-        multiPathCheck[0] = new Checkbox(cx, cy, cw, ch,
-                Component.literal("多路径并发（TCP/KCP/QUIC 同时运行，自动 RTT 切换）"),
-                config.multiPathEnabled) {
+        this.checkRow2Y = this.checkRow1Y + 22;
+        this.multiPathCheck = new Checkbox(this.leftX, this.checkRow2Y, this.colW, 20,
+                Component.literal("多路径 (KCP/QUIC)"), config.multiPathEnabled) {
             @Override
             public void onPress() {
                 super.onPress();
-                config.multiPathEnabled = !config.multiPathEnabled;
-                this.setMessage(Component.literal(config.multiPathEnabled ? "多路径并发：开启" : "多路径并发：关闭"));
             }
         };
-        this.multiPathCheck = multiPathCheck[0];
         this.addRenderableWidget(this.multiPathCheck);
-        cy += 24;
 
-        final Checkbox[] lowBandwidthCheck = new Checkbox[1];
-        lowBandwidthCheck[0] = new Checkbox(cx, cy, cw, ch,
-                Component.literal("低带宽模式（减少心跳、强制差分编码、选择性丢包）"),
-                config.lowBandwidthMode) {
+        this.lowBandwidthCheck = new Checkbox(this.rightX, this.checkRow2Y, this.colW, 20,
+                Component.literal("低带宽模式"), config.lowBandwidthMode) {
             @Override
             public void onPress() {
                 super.onPress();
-                config.lowBandwidthMode = !config.lowBandwidthMode;
-                this.setMessage(Component.literal(config.lowBandwidthMode ? "低带宽模式：开启" : "低带宽模式：关闭"));
             }
         };
-        this.lowBandwidthCheck = lowBandwidthCheck[0];
         this.addRenderableWidget(this.lowBandwidthCheck);
-        cy += 32;
 
-        // --- 逐服务器绕过管理按钮 ---
+        // --- 底部操作按钮 ---
+        int btnY = this.checkRow2Y + 24;
         this.serverBypassButton = Button.builder(
-                Component.literal("逐服务器绕过代理管理..."),
-                btn -> this.minecraft.setScreen(new ServerBypassScreen(this))
-        )
-                .pos(cx, cy)
-                .size(cw, 20)
-                .build();
+                        Component.literal("逐服务器绕过..."),
+                        btn -> this.minecraft.setScreen(new ServerBypassScreen(this)))
+                .pos(this.leftX, btnY).size(this.colW, 20).build();
         this.addRenderableWidget(this.serverBypassButton);
-        cy += 28;
 
-        // --- 保存按钮 ---
         this.saveButton = Button.builder(
-                Component.literal("保存设置"),
-                btn -> onSave()
-        )
-                .pos(cx, cy)
-                .size(cw / 2 - 5, 20)
-                .build();
+                        Component.literal("保存设置"), btn -> onSave())
+                .pos(this.rightX, btnY).size((this.colW - 5) / 2, 20).build();
         this.addRenderableWidget(this.saveButton);
 
-        // --- 完成按钮 ---
         this.doneButton = Button.builder(
-                Component.literal("完成"),
-                btn -> onDone()
-        )
-                .pos(cx + cw / 2 + 5, cy)
-                .size(cw / 2 - 5, 20)
-                .build();
+                        Component.literal("完成"), btn -> onDone())
+                .pos(this.rightX + (this.colW - 5) / 2 + 5, btnY)
+                .size(this.colW - (this.colW - 5) / 2 - 5, 20).build();
         this.addRenderableWidget(this.doneButton);
-
-        updateGlobalEnabledLabel();
-    }
-
-    private void updateGlobalEnabledLabel() {
-        ProxyConfig config = ProxyConfig.get();
-        this.globalEnabledCheck.setMessage(Component.literal(
-                config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"));
-        LOGGER.info("全局代理开关：{}", config.globalEnabled ? "开启" : "关闭");
     }
 
     private void onSave() {
         ProxyConfig config = ProxyConfig.get();
 
         config.globalEnabled = this.globalEnabledCheck.selected();
+        // 留空 socksHost 是合法配置：表示直连中转服务器（Socks5ConnectHandler 会跳过 SOCKS5）
         config.socksHost = this.socksHostEdit.getValue().trim();
         try {
             config.socksPort = Integer.parseInt(this.socksPortEdit.getValue().trim());
@@ -246,6 +237,13 @@ public class ProxyConfigScreen extends Screen {
         }
         config.socksUsername = this.socksUsernameEdit.getValue().trim();
         config.socksPassword = this.socksPasswordEdit.getValue().trim();
+
+        config.relayHost = this.relayHostEdit.getValue().trim();
+        try {
+            config.relayPort = Integer.parseInt(this.relayPortEdit.getValue().trim());
+        } catch (NumberFormatException e) {
+            config.relayPort = 25580;
+        }
 
         config.relayAuthToken = this.relayTokenEdit.getValue().trim();
         try {
@@ -267,10 +265,10 @@ public class ProxyConfigScreen extends Screen {
         config.sanitize();
         config.save();
 
-        LOGGER.info("代理配置已保存：socks={}:{} globalEnabled={} tokenLen={} chunk={} hb={} comp={} udp={} mp={} lb={}",
-                config.socksHost, config.socksPort, config.globalEnabled,
-                config.relayAuthToken.length(), config.chunkSizeBytes, config.heartbeatIntervalSeconds,
-                config.compressionEnabled, config.udpEnabled, config.multiPathEnabled, config.lowBandwidthMode);
+        LOGGER.info("代理配置已保存：socks={}:{} relay={}:{} global={} zstd={} udp={} mp={} lb={}",
+                config.socksHost, config.socksPort, config.relayHost, config.relayPort,
+                config.globalEnabled, config.compressionEnabled,
+                config.udpEnabled, config.multiPathEnabled, config.lowBandwidthMode);
 
         this.onDone();
     }
@@ -287,30 +285,20 @@ public class ProxyConfigScreen extends Screen {
     public void render(GuiGraphics pPoseStack, int mouseX, int mouseY, float partialTick) {
         this.renderBackground(pPoseStack);
 
-        int textWidth = this.font.width(this.title);
-        int drawX = this.width / 2 - textWidth / 2;
-        pPoseStack.drawString(this.font, this.title, drawX, 15, 0xFFFFFF);
+        pPoseStack.drawCenteredString(this.font, this.title, this.width / 2, 10, 0xFFFFFF);
 
-        ProxyConfig config = ProxyConfig.get();
-        String statusText = config.globalEnabled
-                ? "§a 全局代理：开启（所有服务器连接均走 SOCKS5 -> 中转服务器，除单独绕过）"
-                : "§c 全局代理：关闭（仅做捕获统计，不代理任何连接）";
-        textWidth = this.font.width(statusText);
-        drawX = this.width / 2 - textWidth / 2;
-        pPoseStack.drawString(this.font, statusText, drawX, 42, 0xFFFFFF);
+        int labelGray = 0xA0A0A0;
+        pPoseStack.drawString(this.font, "SOCKS5 代理地址（留空 = 直连中转）", this.leftX, this.row1Y, labelGray);
+        pPoseStack.drawString(this.font, "SOCKS5 代理端口", this.rightX, this.row1Y, labelGray);
+        pPoseStack.drawString(this.font, "SOCKS5 用户名（可选）", this.leftX, this.row2Y, labelGray);
+        pPoseStack.drawString(this.font, "SOCKS5 密码（可选）", this.rightX, this.row2Y, labelGray);
+        pPoseStack.drawString(this.font, "中转服务器地址", this.leftX, this.row3Y, labelGray);
+        pPoseStack.drawString(this.font, "中转服务器端口", this.rightX, this.row3Y, labelGray);
+        pPoseStack.drawString(this.font, "中继鉴权令牌（与服务端 -t 一致）", this.leftX, this.row4Y, labelGray);
+        pPoseStack.drawString(this.font, "分片字节 / 心跳（秒）", this.rightX, this.row4Y, labelGray);
 
-        String hintText = "§7 架构：MC → SOCKS5(v2rayN/clash) → mcproxy-relay → 真实 MC 服务器";
-        textWidth = this.font.width(hintText);
-        drawX = this.width / 2 - textWidth / 2;
-        pPoseStack.drawString(this.font, hintText, drawX, this.height - 25, 0xAAAAAA);
-
-        String hintText2 = "§7 高级特性由 MCPX v2.1 握手自动协商（压缩/UDP/低带宽可用，KCP/QUIC 需服务端支持）";
-        textWidth = this.font.width(hintText2);
-        drawX = this.width / 2 - textWidth / 2;
-        pPoseStack.drawString(this.font, hintText2, drawX, this.height - 12, 0xAAAAAA);
-
-        // 关键：必须调用 super.render，否则所有子控件（输入框/复选框/按钮）都不会渲染，
-        // 界面只剩背景和标题文字 —— 这就是「打开设置白屏」的根因。
+        // 必须调用 super.render：子控件（输入框/复选框/按钮）全部由它绘制，
+        // 漏掉就只剩背景和标题 —— 这就是「打开设置白屏」的根因。
         super.render(pPoseStack, mouseX, mouseY, partialTick);
     }
 

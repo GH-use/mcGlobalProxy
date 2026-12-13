@@ -45,9 +45,16 @@ public class McGlobalProxyMod {
         MinecraftForge.EVENT_BUS.register(this);
 
         // 步骤 4：初始化横幅
+        // 版本号从 manifest 取（gradle 的 Implementation-Version），取不到回退 dev。
+        // 旧版硬编码 v1.0.0，与 gradle.properties 的 mod_version 长期不一致。
+        String modVer = McGlobalProxyMod.class.getPackage().getImplementationVersion();
+        if (modVer == null || modVer.isBlank()) {
+            modVer = "dev";
+        }
         LOGGER.info("================================================");
-        LOGGER.info("  MC 全局网络代理模组 v1.0.0（Forge 1.20.1）");
-        LOGGER.info("  代理模式: {}  服务器: {}:{}", "SOCKS5", config.socksHost, config.socksPort);
+        LOGGER.info("  MC 全局网络代理模组 v{}（Forge 1.20.1）", modVer);
+        LOGGER.info("  代理链: SOCKS5 {}:{} -> 中转 {}:{}", config.socksHost, config.socksPort,
+                config.relayHost, config.relayPort);
         LOGGER.info("  分片大小: {} 字节  心跳间隔: {} 秒",
                 config.chunkSizeBytes, config.heartbeatIntervalSeconds);
         LOGGER.info("  配置文件: config/mcglobalproxy.json");

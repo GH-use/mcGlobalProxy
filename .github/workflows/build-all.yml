@@ -47,16 +47,16 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup JDK ${{ inputs.java_version || '17' }}
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: ${{ inputs.java_version || '17' }}
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           # 直接由 action 提供 gradle 命令，绕开缺失的 gradle-wrapper.jar
           gradle-version: '8.5'
@@ -99,7 +99,7 @@ jobs:
           echo "name=$(basename "${release[0]}")" >> "$GITHUB_OUTPUT"
 
       - name: Upload mod artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: mod-jar
           # 关键：上传目录固定为 mod，下载后即为 <dest>/build/libs/*.jar
@@ -110,7 +110,7 @@ jobs:
 
       - name: Upload mod diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: mod-build-logs
           path: |
@@ -141,19 +141,25 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version-file: relay/go.mod
           cache: true
-          # 仓库当前无第三方依赖，go.sum 不存在，用 go.mod 作为缓存键来源
-          cache-dependency-path: relay/go.mod
+          # 缓存键来源必须包含 go.sum：只列 go.mod 时依赖升级不会让缓存失效，
+          # 会命中上一版模块缓存。go.sum 缺失时 setup-go 会自动忽略该条目。
+          cache-dependency-path: |
+            relay/go.mod
+            relay/go.sum
 
       - name: Verify module
         run: |
           set -euo pipefail
+          # go.mod 里有 require 但 go.sum 缺失时，go mod verify 会直接失败。
+          # 先 download 补齐校验数据，再 verify（verify 校验的是本地模块缓存）。
+          go mod download
           go mod verify
           go vet ./...
           test -z "$(gofmt -l .)" || { echo "::error::gofmt found unformatted files:"; gofmt -l .; exit 1; }
@@ -163,7 +169,8 @@ jobs:
           set -euo pipefail
           # 这些测试是「两端各自自洽、合起来错位」类缺陷的唯一长期防线：
           # 握手字节布局、帧粘包/半包、PONG/PING 字段偏移全部覆盖。
-          go test ./... -v -count=1
+          # -race 打开竞态检测：SessionState/ReorderBuffer 都是多 goroutine 共享的。
+          go test ./... -race -v -count=1
 
       - name: Build
         env:
@@ -183,7 +190,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload relay artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: relay-${{ matrix.goos }}-${{ matrix.goarch }}
           path: relay/dist/mcproxy-relay-${{ matrix.goos }}-${{ matrix.goarch }}*
@@ -201,7 +208,7 @@ jobs:
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           path: artifacts
           merge-multiple: false
@@ -230,32 +237,58 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ inputs.version }}
-          name: mcGlobalProxy v${{ inputs.version }}
-          draft: false
-          prerelease: false
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            release/*.jar
-            release/mcproxy-relay-*
-            release/SHA256SUMS.txt
-          body: |
-            ## mcGlobalProxy v${{ inputs.version }}
+        # 用 runner 自带的 gh CLI 替代 softprops/action-gh-release：
+        # 少一个第三方 Action，也就少一处 Node20 弃用告警来源。
+        # 注意本 job 不 checkout，gh 无法从 git remote 推断仓库，
+        # 必须显式给 GH_REPO（只靠 GITHUB_REPOSITORY 是不行的，gh 不读它做仓库解析）。
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
 
-            ### Bundles
-            - **Minecraft Forge mod** (1.20.1, Forge 47.x): `mc-global-proxy-*.jar` -> drop into `.minecraft/mods/`
-            - **Relay server**: `mcproxy-relay-<os>-<arch>[.exe]` (linux/amd64, linux/arm64, windows/amd64)
-            - `SHA256SUMS.txt` for integrity verification
+          TAG="v${VERSION}"
+          files=(release/*.jar release/mcproxy-relay-* release/SHA256SUMS.txt)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No release files matched in release/"; ls -la release || true; exit 1
+          fi
+          echo "将发布 ${#files[@]} 个文件到 ${TAG}："
+          printf '  %s\n' "${files[@]}"
 
-            ### Quick start
+          # 用引号 heredoc 保留正文原样（正文含反引号代码块，绝不能让它被 shell 展开）；
+          # 版本号用占位符 @VERSION@ 事后替换，避免在 heredoc 里混 ${{ }} 导致的二次展开问题。
+          cat > release_body.md <<'EOF'
+          ## mcGlobalProxy v@VERSION@
 
-            Relay:
-            ```
-            ./mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-token"
-            ```
+          ### Bundles
+          - **Minecraft Forge mod** (1.20.1, Forge 47.x): `mc-global-proxy-*.jar` -> drop into `.minecraft/mods/`
+          - **Relay server**: `mcproxy-relay-<os>-<arch>[.exe]` (linux/amd64, linux/arm64, windows/amd64)
+          - `SHA256SUMS.txt` for integrity verification
 
-            Mod: install the jar, configure proxy in-game.
-            Note: this build is TCP-only; KCP/QUIC require the optional build tags and third-party libraries.
+          ### Quick start
+
+          Relay:
+          ```
+          ./mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-token"
+          ```
+
+          Mod: install the jar, configure proxy in-game.
+          Note: this build is TCP-only; KCP/QUIC require the optional build tags and third-party libraries.
+          EOF
+          sed -i "s/@VERSION@/${VERSION}/g" release_body.md
+          head -3 release_body.md
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} 已存在，改为覆盖上传资产（--clobber）"
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            # --title 显式给出，防止 --generate-notes 自动改写标题；
+            # 手写正文作为前缀，GitHub 自动生成的提交清单追加在后（与原先
+            # softprops 的 generate_release_notes: true + body 行为等价）。
+            gh release create "$TAG" "${files[@]}" \
+              --title "mcGlobalProxy ${TAG}" \
+              --notes-file release_body.md \
+              --generate-notes
+          fi

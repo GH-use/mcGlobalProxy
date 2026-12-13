@@ -113,6 +113,10 @@ public class ServerBypassScreen extends Screen {
         if (config.serverBypass != null) {
             config.serverBypass.put(addr, bypass);
             config.save();
+            // 必须刷新列表：entries 是 init() 时快照出来的副本，
+            // 只改 config 不重建 entries 的话，界面上的「走代理/绕过」永远不变，
+            // 玩家会以为点击没生效而反复点（旧版就是这个症状）。
+            reloadEntries();
             LOGGER.info("切换服务器 {} 绕过状态：{}", addr, bypass ? "绕过 (直连)" : "走代理");
         }
     }
@@ -172,7 +176,10 @@ public class ServerBypassScreen extends Screen {
                     ServerEntry entry = entries.get(index);
                     int relX = (int) (mouseX - cx);
 
-                    if (relX >= cw - 130 && relX <= cw - 20) {
+                    // 状态文字画在 cx+cw-120 起，删除画在 cx+cw-40 起。
+                    // 命中区必须与绘制位置对齐且互不重叠：旧版是 [cw-130, cw-20]，
+                    // 把删除区完全吞掉，导致「删除」永远点不到。
+                    if (relX >= cw - 130 && relX < cw - 55) {
                         onToggleBypass(entry.address, !entry.bypass);
                         return true;
                     }

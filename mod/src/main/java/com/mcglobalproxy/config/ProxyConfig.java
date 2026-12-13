@@ -77,6 +77,14 @@ public class ProxyConfig {
     /** 是否启用 zstd 压缩（自动协商，阈值 256 字节） */
     public boolean compressionEnabled = true;
 
+    /**
+     * 是否启用 XOR+Zstd 差分编码（需同时开启压缩）。
+     * 注意：本版本两端均已移除 DELTA 帧的产生与消费（原实现数学上不可能生效，
+     * 且解码端基准不更新会产出乱码）。该开关仅为向前兼容保留，握手时不产生
+     * bit4 特征位，恒不影响线上行为。
+     */
+    public boolean deltaEnabled = false;
+
     /** 传输层偏好（0=TCP/1=KCP/2=QUIC，握手协商最终生效） */
     public int transportPreference = 0;
 

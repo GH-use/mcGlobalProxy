@@ -319,3 +319,116 @@ func TestUDPDataPayloadRoundTrip(t *testing.T) {
 		t.Errorf("addr=%q port=%d data=%q", addr, port, data)
 	}
 }
+
+// TestTransportAttachRoundTrip 副传输层附着帧往返（Java 端按同一布局构造）
+func TestTransportAttachRoundTrip(t *testing.T) {
+	p := TransportAttachPayload(0x1122334455667788, TransportQUIC, "secret")
+	if len(p) != 11+len("secret") {
+		t.Fatalf("ATTACH 长度 = %d, 期望 %d", len(p), 11+len("secret"))
+	}
+	sid, tt, tok, err := ParseTransportAttachPayload(p)
+	if err != nil || sid != 0x1122334455667788 || tt != TransportQUIC || tok != "secret" {
+		t.Fatalf("ATTACH 解析异常: sid=%#x tt=%d tok=%q err=%v", sid, tt, tok, err)
+	}
+}
+
+// TestTransportAttachTruncated 截断的 ATTACH 帧必须报错而不是返回半截 token
+func TestTransportAttachTruncated(t *testing.T) {
+	p := TransportAttachPayload(1, TransportKCP, "abcdef")
+	if _, _, _, err := ParseTransportAttachPayload(p[:len(p)-1]); err == nil {
+		t.Fatal("token 不完整时应报错")
+	}
+	if _, _, _, err := ParseTransportAttachPayload(p[:10]); err == nil {
+		t.Fatal("帧过短时应报错")
+	}
+}
+
+// TestCompressPayloadRoundTrip 压缩往返：无效压缩时 CompressPayload 返回 nil（调用方据此回退明文）
+func TestCompressPayloadRoundTrip(t *testing.T) {
+	src := bytes.Repeat([]byte("MinecraftChunkSectionBlockStateData1234567890"), 128)
+	for _, codec := range []uint16{CodecZstd, CodecDeflate} {
+		comp := CompressPayload(codec, src)
+		if comp == nil || len(comp) >= len(src) {
+			t.Fatalf("codec=%d 未产生有效压缩", codec)
+		}
+		got, err := DecompressPayload(codec, comp)
+		if err != nil {
+			t.Fatalf("codec=%d 解压失败: %v", codec, err)
+		}
+		if !bytes.Equal(got, src) {
+			t.Fatalf("codec=%d 还原不一致", codec)
+		}
+	}
+}
+
+// TestDeltaEncodeDecodeEffective 高相似帧的差分编码既要更小，又要能无损还原
+func TestDeltaEncodeDecodeEffective(t *testing.T) {
+	prev := make([]byte, 4096)
+	for i := range prev {
+		prev[i] = byte((i * 37) ^ (i >> 3))
+	}
+	cur := append([]byte(nil), prev...)
+	cur[100] ^= 0x55
+	cur[2000] ^= 0xAA
+	cur[3999] ^= 0x0F
+
+	plainComp := CompressPayload(CodecZstd, cur)
+	maxTarget := len(cur)
+	if plainComp != nil && len(plainComp) < maxTarget {
+		maxTarget = len(plainComp)
+	}
+	delta, ok := DeltaEncodePayload(CodecZstd, cur, prev, maxTarget)
+	if !ok || len(delta) >= maxTarget {
+		t.Fatalf("高相似帧应当触发有效差分编码 (ok=%v len=%d max=%d)", ok, len(delta), maxTarget)
+	}
+	got, err := DeltaDecodePayload(CodecZstd, delta, prev, true)
+	if err != nil || !bytes.Equal(got, cur) {
+		t.Fatalf("差分解码还原失败: err=%v", err)
+	}
+}
+
+// TestDeltaEncodeRejectsLowSimilarity 内容不可压缩时不应产出差分（应返回 false 让调用方走明文）
+// 注意：不能只看「不相似」——不相似但周期性强的内容，XOR 后依然可压缩，
+// 此时差分是有效的，返回 true 才是对的。这里用伪随机字节确保压缩无收益。
+func TestDeltaEncodeRejectsLowSimilarity(t *testing.T) {
+	prev := bytes.Repeat([]byte{0x00}, 4096)
+	cur := make([]byte, 4096)
+	state := uint32(0x9E3779B9)
+	for i := range cur {
+		state ^= state << 13
+		state ^= state >> 17
+		state ^= state << 5
+		cur[i] = byte(state)
+	}
+	if _, ok := DeltaEncodePayload(CodecZstd, cur, prev, len(cur)); ok {
+		t.Fatal("不可压缩内容不应触发差分编码（差分本身也要能变小才有意义）")
+	}
+}
+
+// TestReorderBufferOutOfOrder 乱序到达必须按序列号重排后连续吐出
+func TestReorderBufferOutOfOrder(t *testing.T) {
+	rb := NewReorderBuffer(64)
+	f2 := &Frame{Type: TypeData, Flags: FlagFragmented, SequenceID: 2, Payload: []byte("C")}
+	f0 := &Frame{Type: TypeData, Flags: FlagFragmented, SequenceID: 0, Payload: []byte("A")}
+	f1 := &Frame{Type: TypeData, Flags: FlagFragmented, SequenceID: 1, Payload: []byte("B")}
+
+	if ready := rb.Push(f2); len(ready) != 0 {
+		t.Fatalf("seq=2 先到不应吐出，实际 %d 个", len(ready))
+	}
+	if ready := rb.Push(f0); len(ready) != 1 || string(ready[0].Payload) != "A" {
+		t.Fatalf("seq=0 应吐出 A，实际 %d 个", len(ready))
+	}
+	ready := rb.Push(f1)
+	if len(ready) != 2 || string(ready[0].Payload) != "B" || string(ready[1].Payload) != "C" {
+		t.Fatalf("seq=1 到达后应连续吐出 B, C，实际 %d 个", len(ready))
+	}
+}
+
+// TestReorderBufferPassthrough 无需序列号的帧必须原样透传，不参与重排
+func TestReorderBufferPassthrough(t *testing.T) {
+	rb := NewReorderBuffer(8)
+	f := &Frame{Type: TypePing, Flags: 0, Payload: []byte("x")}
+	if ready := rb.Push(f); len(ready) != 1 || ready[0] != f {
+		t.Fatalf("无序列号帧应原样透传")
+	}
+}

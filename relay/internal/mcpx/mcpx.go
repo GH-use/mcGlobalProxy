@@ -257,6 +257,38 @@ func ParseHandshakePayload(payload []byte) (ver byte, transportPref byte, chunkS
 	return
 }
 
+// TransportAttachPayload 构造副传输层附着帧（TYPE_TRANSPORT_ATTACH=73）
+// 布局：[8B sessionId][1B transportType][2B tokenLen][token]
+//
+// 用途：主传输层已建立会话后，客户端在 KCP/QUIC 上再次附着到同一 sessionId，
+// 由服务端把两条连接绑定到同一个 Session，实现多路径并发/无缝切换。
+// 注意：本版本服务端仅实现 TCP，收到该帧会回 ATTACH_OK(status=1) 拒绝，
+// 编解码函数先就位，保证两端字节布局单一来源。
+func TransportAttachPayload(sessionID uint64, transportType byte, token string) []byte {
+	t := []byte(token)
+	p := make([]byte, 11+len(t))
+	binary.BigEndian.PutUint64(p[0:8], sessionID)
+	p[8] = transportType
+	binary.BigEndian.PutUint16(p[9:11], uint16(len(t)))
+	copy(p[11:], t)
+	return p
+}
+
+// ParseTransportAttachPayload 解析副传输层附着帧
+func ParseTransportAttachPayload(payload []byte) (sessionID uint64, transportType byte, token string, err error) {
+	if len(payload) < 11 {
+		return 0, 0, "", errors.New("mcpx: ATTACH 帧过短")
+	}
+	sessionID = binary.BigEndian.Uint64(payload[0:8])
+	transportType = payload[8]
+	tLen := int(binary.BigEndian.Uint16(payload[9:11]))
+	if len(payload) < 11+tLen {
+		return 0, 0, "", errors.New("mcpx: ATTACH token 不完整")
+	}
+	token = string(payload[11 : 11+tLen])
+	return sessionID, transportType, token, nil
+}
+
 // HandshakeOKPayload 构造握手成功响应
 //
 // 布局（与 Java 端 RelayClientHandler.handleHandshakeOk 严格一致）：

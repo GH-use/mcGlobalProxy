@@ -68,6 +68,13 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
     /** 响应累积缓冲：TCP 分片到达时不丢失半包数据 */
     private ByteBuf pending;
 
+    /**
+     * socksHost 为空时跳过 SOCKS5，TCP 建连后直接进入 MCPX 握手。
+     * 场景：中转服务器直连可达（同机 / 内网 / 已有全局透明代理），
+     * 此时再套一层 socks 只是多一跳。
+     */
+    private boolean skipSocks5 = false;
+
     public Socks5ConnectHandler(InetSocketAddress proxyAddress, ProxyConfig config) {
         this.proxyAddress = proxyAddress;
         this.config = config;
@@ -86,20 +93,87 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
         // remoteAddress 是 MC 真正想连接的服务器（如 mc.hypixel.net:25565）。
         // 必须在这里回填：Mixin 注入点无法可靠地把 target 传到这里
         // （ChannelInitializer.initChannel 在 event loop 线程执行，ThreadLocal 跨线程失效）。
-        if (remoteAddress instanceof InetSocketAddress isa && isa.getAddress() != null) {
-            this.target = isa;
-            // 写入 channel 属性：隧道建立后本 handler 会被移出 pipeline，
-            // RelayClientHandler 只能从属性里取回目标地址。
-            ctx.channel().attr(TARGET_KEY).set(isa);
+        //
+        // 注意：这里不再要求 isa.getAddress() != null —— 目标以域名形式传入
+        // （尚未解析）时同样是合法目标，绕过/排除规则按 hostString 匹配即可；
+        // TARGET_KEY 只在地址已解析时写入，因为 MCPX OPEN 帧必须携带可连接的地址。
+        String hostString = null;
+        if (remoteAddress instanceof InetSocketAddress isa) {
+            hostString = isa.getHostString();
+            if (isa.getAddress() != null) {
+                this.target = isa;
+                // 写入 channel 属性：隧道建立后本 handler 会被移出 pipeline，
+                // RelayClientHandler 只能从属性里取回目标地址。
+                ctx.channel().attr(TARGET_KEY).set(isa);
+            }
+
+            String hostPort = hostString + ":" + isa.getPort();
+            if (config.isExcluded(hostString) || config.isExcluded(hostPort)
+                    || isServerBypassed(hostString, hostPort)) {
+                LOGGER.info("目标 {} 命中排除/逐服务器绕过规则，拆除代理处理器并直连", hostPort);
+                removeProxyHandlers(ctx.pipeline());
+                // ctx 已随本 handler 一起被移除；Netty 会把它当作转发节点继续往外传。
+                super.connect(ctx, remoteAddress, localAddress, promise);
+                return;
+            }
         }
+
+        if (config.socksHost == null || config.socksHost.isBlank()) {
+            // 直连中转服务器：不做 SOCKS5 握手，channelActive 里直接宣布隧道就绪。
+            this.skipSocks5 = true;
+            super.connect(ctx, relayAddress, localAddress, promise);
+            return;
+        }
+
         // 把对 MC 服务器的 connect 改写成对 SOCKS5 代理的 connect。
         super.connect(ctx, proxyAddress, null, promise);
+    }
+
+    /** 逐服务器绕过规则匹配：支持「host」与「host:port」两种键 */
+    private boolean isServerBypassed(String host, String hostPort) {
+        if (config.serverBypass == null || config.serverBypass.isEmpty()) {
+            return false;
+        }
+        for (var e : config.serverBypass.entrySet()) {
+            if (Boolean.TRUE.equals(e.getValue()) && e.getKey() != null) {
+                String key = e.getKey().trim();
+                if (key.equalsIgnoreCase(hostPort) || key.equalsIgnoreCase(host)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 拆除本模组装上的所有代理处理器，恢复成「原生直连」pipeline */
+    private void removeProxyHandlers(io.netty.channel.ChannelPipeline p) {
+        for (String name : new String[]{
+                RelayClientHandler.NAME,
+                RelayFrameEncoder.class.getSimpleName(),
+                RelayFrameDecoder.class.getSimpleName(),
+                Socks5ConnectHandler.NAME
+        }) {
+            if (p.get(name) != null) {
+                p.remove(name);
+            }
+        }
     }
 
     // ================= 握手发送 =================
 
     @Override
     public void channelActive(ChannelHandlerContext ctx) throws Exception {
+        if (skipSocks5) {
+            // 直连中转服务器：没有 SOCKS5 往返，连上即视为隧道就绪。
+            stage = Stage.DONE;
+            super.channelActive(ctx);
+            LOGGER.info("未配置 SOCKS5（socksHost 为空），直连中转服务器 {}:{}",
+                    relayAddress.getHostString(), relayAddress.getPort());
+            ctx.fireChannelRead(Socks5TunnelReady.INSTANCE);
+            ctx.pipeline().remove(this);
+            return;
+        }
+
         boolean hasAuth = config.socksUsername != null && !config.socksUsername.isEmpty();
 
         // 方法协商报文：VER NMETHODS METHOD...（一次性写入，减少 RTT）
@@ -215,7 +289,15 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
                 switch (atyp) {
                     case ATYP_IPV4 -> addrLen = 4;
                     case ATYP_IPV6 -> addrLen = 16;
-                    case ATYP_DOMAIN -> addrLen = 1 + (pending.getByte(headIndex + 4) & 0xFF);
+                    case ATYP_DOMAIN -> {
+                        // 域名的长度字节在 headIndex+4，读到它需要至少 5 字节。
+                        // 旧实现在只有 4 字节时直接 getByte(4) 会抛
+                        // IndexOutOfBoundsException，把正常的半包变成「握手异常断链」。
+                        if (pending.readableBytes() < 5) {
+                            return 0;
+                        }
+                        addrLen = 1 + (pending.getByte(headIndex + 4) & 0xFF);
+                    }
                     default -> {
                         LOGGER.error("SOCKS5 回复了未知地址类型: {}", atyp);
                         cleanup(ctx);
@@ -240,10 +322,22 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
                 stage = Stage.DONE;
                 LOGGER.info("SOCKS5 隧道建立成功，MCPX 协议将在隧道内传输至 {}",
                         target == null ? "(目标未知)" : target.getHostString() + ":" + target.getPort());
+
+                // 取出 CONNECT 回复之后可能已经到达的多余字节（服务器抢先发的数据）。
+                // 旧实现直接 remove(this)，这些字节会随 pending 一起被 release 掉 —— 静默丢数据。
+                ByteBuf leftover = null;
+                if (pending != null && pending.isReadable()) {
+                    leftover = pending.readRetainedSlice(pending.readableBytes());
+                }
+
                 // 通知上层处理器（RelayClientHandler）SOCKS5 隧道已就绪，可发起 MCPX 握手
                 ctx.fireChannelRead(Socks5TunnelReady.INSTANCE);
+                cleanup(ctx);
                 ctx.pipeline().remove(this);
-                return 1;
+                if (leftover != null) {
+                    ctx.fireChannelRead(leftover);
+                }
+                return 0;
             }
             default:
                 return 0;
@@ -281,6 +375,17 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
     public void channelInactive(ChannelHandlerContext ctx) throws Exception {
         cleanup(ctx);
         super.channelInactive(ctx);
+    }
+
+    /**
+     * handler 被移出 pipeline 时的兜底释放。
+     * 隧道建立路径已显式 cleanup，这里只是保证「异常移除 / pipeline 重建」
+     * 等路径不会漏掉 pending 缓冲（released 后 pending 置 null，可重入）。
+     */
+    @Override
+    public void handlerRemoved(ChannelHandlerContext ctx) throws Exception {
+        cleanup(ctx);
+        super.handlerRemoved(ctx);
     }
 
     /** 释放累积缓冲，防止内存泄漏 */
