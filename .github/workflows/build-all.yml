@@ -1,220 +1,242 @@
-name: Build mcGlobalProxy v2.1
+name: Build & Release
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version (e.g., 2.1.2)'
-        required: true
+        description: 'Release version, e.g. 2.1.2 (leave empty to build without releasing)'
+        required: false
         default: '2.1.2'
       java_version:
-        description: 'Java version'
+        description: 'JDK version used to build the mod'
         required: false
         default: '17'
         type: choice
         options:
           - '17'
           - '21'
-      go_version:
-        description: 'Go version'
-        required: false
-        default: '1.22'
-        type: choice
-        options:
-          - '1.22'
-          - '1.23'
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches: [ main, master ]
 
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MOD_JAR_GLOB: mod/build/libs/mc-global-proxy-*.jar
+
 jobs:
+  # ------------------------------------------------------------------
+  # Minecraft Forge mod
+  # ------------------------------------------------------------------
   build-mod:
-    name: Build Mod
+    name: Build Mod (Forge 1.20.1)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mod
 
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download Gradle Wrapper
-        run: |
-          mkdir -p mod/gradle/wrapper
-          cd mod
-          
-          # Download Gradle wrapper files from official 8.5 release
-          curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar
-          curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradlew" > gradlew
-          curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.5.0/gradlew.bat" > gradlew.bat
-          chmod +x gradlew
-          
-          echo "✅ Gradle Wrapper downloaded"
-          echo "Files: $(ls -la)"
-
-      - name: Setup Java ${{ github.event.inputs.java_version }}
+      - name: Setup JDK ${{ inputs.java_version || '17' }}
         uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
-          java-version: ${{ github.event.inputs.java_version }}
-          cache: 'gradle'
+          distribution: temurin
+          java-version: ${{ inputs.java_version || '17' }}
 
-      - name: Cache Gradle dependencies
-        uses: actions/cache@v4
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-            ~/.m2
-          key: gradle-caches-mod-${{ hashFiles('mod/**', 'mod/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-caches-mod-
+          # 直接由 action 提供 gradle 命令，绕开缺失的 gradle-wrapper.jar
+          gradle-version: '8.5'
+          cache-read-only: false
 
-      - name: Build Mod with Gradle Wrapper
+      - name: Build mod
         run: |
-          echo "=== Building with Gradle Wrapper ==="
-          ./mod/gradlew build -x runClient --no-daemon --stacktrace 2>&1 | tee mod/build.log
-          BUILD_RESULT=${PIPESTATUS[0]}
-          if [ $BUILD_RESULT -ne 0 ]; then
-            echo "=== BUILD FAILED ==="
-            cat mod/build.log
-            exit 1
-          fi
-          JAR="mod/build/libs/mc-global-proxy-1.0.0.jar"
-          echo "JAR=$JAR" >> $GITHUB_ENV
-          echo "Found JAR: $JAR"
+          set -euo pipefail
+          gradle build --no-daemon --stacktrace -x runClient
 
-      - name: Upload build log on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mod-build-logs
-          path: |
-            mod/build.log
-            mod/gradle.properties
-            mod/build.gradle
-          retention-days: 5
+      - name: Locate built jar
+        id: jar
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          # 排除 sources/javadoc/dev 等非发布产物
+          jars=(build/libs/mc-global-proxy-*.jar)
+          release=()
+          for f in "${jars[@]}"; do
+            case "$f" in
+              *-sources.jar|*-javadoc.jar|*-dev.jar|*-all.jar) continue ;;
+            esac
+            release+=("$f")
+          done
+          if [ ${#release[@]} -eq 0 ]; then
+            echo "::error::No release jar produced. Contents of build/libs:"; ls -la build/libs || true; exit 1
+          fi
+          printf 'found: %s\n' "${release[@]}"
+          echo "path=${release[0]}" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "${release[0]}")" >> "$GITHUB_OUTPUT"
 
       - name: Upload mod artifact
         uses: actions/upload-artifact@v4
         with:
           name: mod-jar
-          path: ${{ env.JAR }}
+          # 关键：上传目录固定为 mod，下载后即为 <dest>/build/libs/*.jar
+          # 这样 release 阶段的路径才可预测（旧版因为根目录上传导致结构漂移）
+          path: mod/${{ steps.jar.outputs.path }}
+          if-no-files-found: error
           retention-days: 30
 
+      - name: Upload mod diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mod-build-logs
+          path: |
+            mod/build/reports/**
+            mod/build.log
+          if-no-files-found: ignore
+          retention-days: 5
+
+  # ------------------------------------------------------------------
+  # Go relay server
+  # ------------------------------------------------------------------
   build-relay:
-    name: Build Relay
+    name: Build Relay (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    defaults:
+      run:
+        working-directory: relay
 
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache Go dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/go/pkg/proxy
-          key: go-caches-relay-${{ hashFiles('relay/**') }}
-          restore-keys: |
-            go-caches-relay-
-
-      - name: Setup Go ${{ github.event.inputs.go_version }}
+      - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ github.event.inputs.go_version }}
+          go-version-file: relay/go.mod
           cache: true
+          # 仓库当前无第三方依赖，go.sum 不存在，用 go.mod 作为缓存键来源
+          cache-dependency-path: relay/go.mod
 
-      - name: Tidy and Verify Go module
+      - name: Verify module
         run: |
-          cd relay
-          echo "=== Setting Go cache to avoid sandbox issues ==="
-          export GOCACHE=$(pwd)/.go-cache
-          mkdir -p $GOCACHE
-          
-          echo "=== Tidy Go module ==="
-          go mod tidy
-          echo "=== Download Go module dependencies ==="
-          go mod download
-          echo "=== Verify Go module ==="
+          set -euo pipefail
           go mod verify
-          
-          echo "=== Go module status ==="
-          go list -m all || true
-          
-          echo "✅ Go dependencies ready"
+          go vet ./...
+          test -z "$(gofmt -l .)" || { echo "::error::gofmt found unformatted files:"; gofmt -l .; exit 1; }
 
-      - name: Build Relay with Go
+      - name: Build
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ inputs.version || 'dev' }}
         run: |
-          cd relay
-          go build -tags "kcp,quic" -trimpath -ldflags "-s -w -X main.version=${{ github.event.inputs.version }} -X main.buildTime=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" -o mcproxy-relay ./cmd/mcproxy-relay
-          echo "Built Relay binary"
-          ls -lh mcproxy-relay
+          set -euo pipefail
+          ext=""
+          [ "$GOOS" = "windows" ] && ext=".exe"
+          out="dist/mcproxy-relay-${GOOS}-${GOARCH}${ext}"
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-s -w -X main.version=${VERSION} -X main.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -o "$out" ./cmd/mcproxy-relay
+          ls -lh dist/
 
       - name: Upload relay artifact
         uses: actions/upload-artifact@v4
         with:
-          name: relay-binary
-          path: relay/mcproxy-relay
+          name: relay-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: relay/dist/mcproxy-relay-${{ matrix.goos }}-${{ matrix.goarch }}*
+          if-no-files-found: error
           retention-days: 30
 
+  # ------------------------------------------------------------------
+  # Release (only when a version was supplied)
+  # ------------------------------------------------------------------
   release:
     name: Create Release
     needs: [build-mod, build-relay]
     runs-on: ubuntu-latest
-    if: github.event.inputs.version != ''
+    if: inputs.version != '' && (github.event_name == 'workflow_dispatch' || github.ref_name == 'main' || github.ref_name == 'master')
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Download mod artifact
+      - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
-          name: mod-jar
-          path: ./artifacts/mod
+          path: artifacts
+          merge-multiple: false
 
-      - name: Download relay artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: relay-binary
-          path: ./artifacts/relay
+      - name: Normalize layout
+        run: |
+          set -euo pipefail
+          echo "=== downloaded tree ==="
+          find artifacts -type f | sort
+          # mod-jar 上传时 path=mod/build/libs/xxx.jar
+          # upload-artifact 取最小公共祖先 => 产物结构为 artifacts/mod-jar/build/libs/xxx.jar
+          mkdir -p release
+          find artifacts/mod-jar -name 'mc-global-proxy-*.jar' \
+            -not -name '*-sources.jar' -not -name '*-javadoc.jar' \
+            -exec cp -v {} release/ \;
+          find artifacts -path '*/mcproxy-relay-*' -type f -exec cp -v {} release/ \;
+          echo "=== release payload ==="
+          ls -lh release/
+          test -n "$(ls -A release)" || { echo "::error::release payload empty"; exit 1; }
 
-      - name: Create Release
-        uses: softprops/action-gh-release@v1
+      - name: Compute checksums
+        working-directory: release
+        run: |
+          set -euo pipefail
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ github.event.inputs.version }}
-          name: mcGlobalProxy v${{ github.event.inputs.version }}
+          tag_name: v${{ inputs.version }}
+          name: mcGlobalProxy v${{ inputs.version }}
           draft: false
           prerelease: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            ./artifacts/mod/build/libs/mc-global-proxy-*.jar
-            ./artifacts/relay/mcproxy-relay
+            release/*.jar
+            release/mcproxy-relay-*
+            release/SHA256SUMS.txt
           body: |
-            ## mcGlobalProxy v${{ github.event.inputs.version }}
+            ## mcGlobalProxy v${{ inputs.version }}
 
-            ### Components
-            - **Minecraft Mod** (1.20.1, Forge): `mc-global-proxy-*.jar`
-            - **Go Relay Server**: `mcproxy-relay` (Linux amd64)
+            ### Bundles
+            - **Minecraft Forge mod** (1.20.1, Forge 47.x): `mc-global-proxy-*.jar` -> drop into `.minecraft/mods/`
+            - **Relay server**: `mcproxy-relay-<os>-<arch>[.exe]` (linux/amd64, linux/arm64, windows/amd64)
+            - `SHA256SUMS.txt` for integrity verification
 
-            ### Core Features v2.1
-            - TCP/KCP/QUIC multi-transport concurrency
-            - Auto RTT measurement and dynamic switching
-            - zstd maximum compression (streaming)
-            - Differential encoding enabled by default (XOR)
-            - Full UDP support (broadcast, NAT traversal)
-            - Adaptive heartbeat with RTT measurement
-            - Zero configuration files (single command deployment)
-            - Auto token generation
+            ### Quick start
 
-            ### Quick Start
-            **Mod**:
-            1. Download `mc-global-proxy-*.jar`
-            2. Place in `.minecraft/mods/`
-            3. Launch game, configure via multiplayer menu
-
-            **Relay Server**:
-            ```bash
-            ./mcproxy-relay -p 25580 -t "your-token" --kcp --quic
+            Relay:
+            ```
+            ./mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-token"
             ```
 
-            **Zero xray configuration on both ends, single command deployment.**
+            Mod: install the jar, configure proxy in-game.
+            Note: this build is TCP-only; KCP/QUIC require the optional build tags and third-party libraries.

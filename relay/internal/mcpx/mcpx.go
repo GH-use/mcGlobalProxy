@@ -25,23 +25,23 @@ import (
 // ---------------- 协议常量（与 Java 端保持一致） ----------------
 
 const (
-	Magic            uint32 = 0x4D435058 // 帧头魔数 "MCPX"
-	Version          byte   = 2          // 协议版本 v2
-	BaseHeaderLen           = 10         // 4B magic + 1B ver + 1B type + 4B len
-	ExtHeaderLen            = 11         // +1B flags
-	MaxPayload       int    = 1 << 20    // 单帧 payload 上限 1MiB
-	DefaultChunk     int    = 32768      // 默认分片大小 32KiB
-	CompressionThreshold int = 256       // 压缩阈值
+	Magic                uint32 = 0x4D435058 // 帧头魔数 "MCPX"
+	Version              byte   = 2          // 协议版本 v2
+	BaseHeaderLen               = 10         // 4B magic + 1B ver + 1B type + 4B len
+	ExtHeaderLen                = 11         // +1B flags
+	MaxPayload           int    = 1 << 20    // 单帧 payload 上限 1MiB
+	DefaultChunk         int    = 32768      // 默认分片大小 32KiB
+	CompressionThreshold int    = 256        // 压缩阈值
 )
 
 // FrameFlag 标志位（与 Java 对应）
 const (
-	FlagCompressed     byte = 0x01 // bit0: zstd 压缩
-	FlagHighPriority   byte = 0x02 // bit1: 高优先级
-	FlagUDPFrame       byte = 0x04 // bit2: UDP 帧
-	FlagDeltaEncoded   byte = 0x08 // bit3: 差分编码
-	FlagFragmented     byte = 0x10 // bit4: 大帧分片
-	FlagEncrypted      byte = 0x20 // bit5: 加密
+	FlagCompressed   byte = 0x01 // bit0: zstd 压缩
+	FlagHighPriority byte = 0x02 // bit1: 高优先级
+	FlagUDPFrame     byte = 0x04 // bit2: UDP 帧
+	FlagDeltaEncoded byte = 0x08 // bit3: 差分编码
+	FlagFragmented   byte = 0x10 // bit4: 大帧分片
+	FlagEncrypted    byte = 0x20 // bit5: 加密
 	// 扩展标志（用于多传输层协商）
 	FlagTransportSwitch byte = 0x40 // bit6: 传输层切换指示
 	FlagMultiPath       byte = 0x80 // bit7: 多路径并发
@@ -56,21 +56,21 @@ const (
 
 // 帧类型
 const (
-	TypeHandshake       byte = 1  // C→S 握手
-	TypeHandshakeOK     byte = 2  // S→C 握手成功（含协商参数、sessionId）
-	TypeHandshakeFail   byte = 3  // S→C 握手失败
-	TypeOpen            byte = 10 // C→S 打开目标
-	TypeOpenOK          byte = 11 // S→C 目标打开成功
-	TypeOpenFail        byte = 12 // S→C 目标打开失败
-	TypeData            byte = 20 // 双向 数据分片
-	TypeDataEnd         byte = 21 // 双向 数据分片结束标记
-	TypePing            byte = 30 // C→S 心跳（带时间戳）
-	TypePong            byte = 31 // S→C 心跳应答（回显时间戳、链路质量）
-	TypeClose           byte = 40 // 双向 优雅关闭
-	TypeConfigUpdate    byte = 50 // S→C 推送配置更新
-	TypeUDPBind         byte = 60 // C→S UDP 绑定请求
-	TypeUDPBindOK       byte = 61 // S→C UDP 绑定响应
-	TypeUDPData         byte = 62 // 双向 UDP 数据转发
+	TypeHandshake     byte = 1  // C→S 握手
+	TypeHandshakeOK   byte = 2  // S→C 握手成功（含协商参数、sessionId）
+	TypeHandshakeFail byte = 3  // S→C 握手失败
+	TypeOpen          byte = 10 // C→S 打开目标
+	TypeOpenOK        byte = 11 // S→C 目标打开成功
+	TypeOpenFail      byte = 12 // S→C 目标打开失败
+	TypeData          byte = 20 // 双向 数据分片
+	TypeDataEnd       byte = 21 // 双向 数据分片结束标记
+	TypePing          byte = 30 // C→S 心跳（带时间戳）
+	TypePong          byte = 31 // S→C 心跳应答（回显时间戳、链路质量）
+	TypeClose         byte = 40 // 双向 优雅关闭
+	TypeConfigUpdate  byte = 50 // S→C 推送配置更新
+	TypeUDPBind       byte = 60 // C→S UDP 绑定请求
+	TypeUDPBindOK     byte = 61 // S→C UDP 绑定响应
+	TypeUDPData       byte = 62 // 双向 UDP 数据转发
 	// 多传输层扩展
 	TypeTransportProbe  byte = 70 // 传输层探测
 	TypeTransportSwitch byte = 71 // 传输层切换指令
@@ -478,28 +478,28 @@ type TransportState struct {
 
 // SessionState 会话状态（用于差分编码、序列号追踪、多传输层管理）
 type SessionState struct {
-	mu            sync.Mutex
-	sendSeq       uint32
-	recvSeq       uint32
-	lastSent      []byte
-	lastRecv      []byte
-	compressDict  []byte // zstd 字典（占位）
+	mu             sync.Mutex
+	sendSeq        uint32
+	recvSeq        uint32
+	lastSent       []byte
+	lastRecv       []byte
+	compressDict   []byte // zstd 字典（占位）
 	decompressDict []byte
 
 	// 多传输层管理
-	transports    map[byte]*TransportState // key: TransportType
-	PrimaryTransport byte                  // 当前主传输层
-	BackupTransports []byte                 // 备用传输层
-	TransportMask  byte                     // 可用传输层位掩码
-	LastSwitch     int64                    // 上次切换时间
-	SwitchCooldown int64                    // 切换冷却时间（毫秒）
+	transports       map[byte]*TransportState // key: TransportType
+	PrimaryTransport byte                     // 当前主传输层
+	BackupTransports []byte                   // 备用传输层
+	TransportMask    byte                     // 可用传输层位掩码
+	LastSwitch       int64                    // 上次切换时间
+	SwitchCooldown   int64                    // 切换冷却时间（毫秒）
 }
 
 func NewSessionState() *SessionState {
 	return &SessionState{
-		transports:      make(map[byte]*TransportState),
-		TransportMask:   0x01, // 默认仅 TCP
-		SwitchCooldown:  5000, // 5秒冷却
+		transports:     make(map[byte]*TransportState),
+		TransportMask:  0x01, // 默认仅 TCP
+		SwitchCooldown: 5000, // 5秒冷却
 	}
 }
 

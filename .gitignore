@@ -18,6 +18,8 @@ gradle.properties.local
 
 # Go
 .go-build-cache/
+.go-cache/
+go-build-cache/
 go.work
 *.exe
 
@@ -92,3 +94,5 @@ jacoco/
 *.bak
 *.tmp
 *.temp
+# Generated source dump for external review
+all_code.txt

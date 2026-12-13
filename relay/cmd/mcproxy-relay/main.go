@@ -2,23 +2,26 @@
 // mcproxy-relay v2.1 —— MC 全局网络代理中转服务端（单二进制、零配置文件）
 // ------------------------------------------------------------
 // 架构：
-//   客户端(Mod) ──SOCKS5(v2rayN)──▶ mcproxy-relay(MCPX v2.1) ──▶ 真实 MC 服务器
-//                                     │
-//                                     ├─ TCP/KCP/QUIC 三层并发运行（共用端口），共享会话状态
-//                                     ├─ 自动 RTT 测量、动态切换主传输层，备用热备快速切换
-//                                     ├─ zstd 最大压缩率 + 分块流式传输
-//                                     ├─ 差分编码默认开启（XOR 差分）
-//                                     ├─ UDP 转发(广播包、NAT穿透、语音)
-//                                     └─ 自适应心跳 RTT 测量
+//
+//	客户端(Mod) ──SOCKS5(v2rayN)──▶ mcproxy-relay(MCPX v2.1) ──▶ 真实 MC 服务器
+//	                                  │
+//	                                  ├─ TCP/KCP/QUIC 三层并发运行（共用端口），共享会话状态
+//	                                  ├─ 自动 RTT 测量、动态切换主传输层，备用热备快速切换
+//	                                  ├─ zstd 最大压缩率 + 分块流式传输
+//	                                  ├─ 差分编码默认开启（XOR 差分）
+//	                                  ├─ UDP 转发(广播包、NAT穿透、语音)
+//	                                  └─ 自适应心跳 RTT 测量
 //
 // 编译（纯标准库 + 可选第三方库）：
-//   go build -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
-//   # 如需 KCP/QUIC 支持：
-//   go build -tags kcp,quic -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
+//
+//	go build -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
+//	# 如需 KCP/QUIC 支持：
+//	go build -tags kcp,quic -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
 //
 // 运行（单命令，无配置文件）：
-//   ./mcproxy-relay -p 25580 -t 鉴权令牌 [--kcp] [--quic]
-//   (留空 -t 自动生成 32 位随机令牌)
+//
+//	./mcproxy-relay -p 25580 -t 鉴权令牌 [--kcp] [--quic]
+//	(留空 -t 自动生成 32 位随机令牌)
 //
 // 零配置：所有参数通过命令行传入，不读取/写入任何配置文件
 // ============================================================
@@ -26,10 +29,10 @@ package main
 
 import (
 	"bytes"
+	"compress/flate"
 	"crypto/rand"
 	"flag"
 	"fmt"
-	"compress/flate"
 	"log"
 	"math/big"
 	"net"
@@ -43,36 +46,40 @@ import (
 	"time"
 
 	"mcproxy/internal/mcpx"
-
-	// 可选依赖：构建标签控制
-	_ "unsafe" // for go:linkname
 )
 
 var (
 	// 构建标签控制的可选功能
 	// build tags: kcp, quic
 	// 使用 //go:build kcp 或 //go:build quic 在对应文件中控制
+
+	// version / buildTime 必须是「包级变量」才能被
+	//   go build -ldflags "-X main.version=... -X main.buildTime=..."
+	// 注入。写在 main() 内部会变成局部变量，此时 -X 指向不存在的符号，
+	// 链接器不报错但注入静默失效，导致发布出来的二进制永远报旧版本号。
+	version   = "2.1.0"
+	buildTime = "unknown"
 )
 
 func main() {
 	// ---- 启动参数（零配置文件，全靠命令行） ----
 	var (
-		listenPort      = flag.Int("p", 25580, "监听端口（TCP/KCP/QUIC 共用同一端口）")
-		token           = flag.String("t", "", "鉴权令牌（必须与模组端 relayAuthToken 一致，留空自动生成 32 位随机字符串）")
-		dialTimeout     = flag.Int("d", 10, "连接目标服务器超时（秒）")
-		enableKCP       = flag.Bool("kcp", false, "启用 KCP（共用 -p 端口，需 kcp-go 库）")
-		enableQUIC      = flag.Bool("quic", false, "启用 QUIC（共用 -p 端口，需 quic-go 库）")
-		quicCert        = flag.String("quic-cert", "", "QUIC TLS 证书文件（自签名可为空，自动生成）")
-		quicKey         = flag.String("quic-key", "", "QUIC TLS 私钥文件")
-		maxSessions     = flag.Int("max-sessions", 10000, "最大并发会话数")
-		heartbeat       = flag.Int("heartbeat", 15, "默认心跳间隔（秒）")
-		chunkSize       = flag.Int("chunk", 32768, "默认分片大小（字节）")
-		enableCompress  = flag.Bool("compress", true, "启用 zstd 压缩（最大压缩率）")
-		enableUDP       = flag.Bool("udp", true, "启用 UDP 转发")
-		enableDelta     = flag.Bool("delta", true, "启用差分编码（默认开启，XOR 差分）")
-		lowBandwidth    = flag.Bool("low-bw", false, "低带宽模式（全局默认）")
-		verbose         = flag.Bool("v", false, "详细日志")
-		version         = flag.Bool("version", false, "显示版本并退出")
+		listenPort     = flag.Int("p", 25580, "监听端口（TCP/KCP/QUIC 共用同一端口）")
+		token          = flag.String("t", "", "鉴权令牌（必须与模组端 relayAuthToken 一致，留空自动生成 32 位随机字符串）")
+		dialTimeout    = flag.Int("d", 10, "连接目标服务器超时（秒）")
+		enableKCP      = flag.Bool("kcp", false, "启用 KCP（共用 -p 端口，需 kcp-go 库）")
+		enableQUIC     = flag.Bool("quic", false, "启用 QUIC（共用 -p 端口，需 quic-go 库）")
+		quicCert       = flag.String("quic-cert", "", "QUIC TLS 证书文件（自签名可为空，自动生成）")
+		quicKey        = flag.String("quic-key", "", "QUIC TLS 私钥文件")
+		maxSessions    = flag.Int("max-sessions", 10000, "最大并发会话数")
+		heartbeat      = flag.Int("heartbeat", 15, "默认心跳间隔（秒）")
+		chunkSize      = flag.Int("chunk", 32768, "默认分片大小（字节）")
+		enableCompress = flag.Bool("compress", true, "启用 zstd 压缩（最大压缩率）")
+		enableUDP      = flag.Bool("udp", true, "启用 UDP 转发")
+		enableDelta    = flag.Bool("delta", true, "启用差分编码（默认开启，XOR 差分）")
+		lowBandwidth   = flag.Bool("low-bw", false, "低带宽模式（全局默认）")
+		verbose        = flag.Bool("v", false, "详细日志")
+		showVersion    = flag.Bool("version", false, "显示版本并退出")
 	)
 	flag.Parse()
 
@@ -82,9 +89,9 @@ func main() {
 		log.Printf("[main] 自动生成鉴权令牌: %s", *token)
 	}
 
-	if *version {
-		fmt.Printf("mcproxy-relay v2.1.0 (Go %s, %s/%s)\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
-		fmt.Println("Features: TCP, KCP, QUIC (shared port), zstd (max), UDP, Delta (default), LowBandwidth, RTT auto-switch")
+	if *showVersion {
+		fmt.Printf("mcproxy-relay v%s (Go %s, %s/%s, built %s)\n", version, runtime.Version(), runtime.GOOS, runtime.GOARCH, buildTime)
+		fmt.Println("Features: TCP (KCP/QUIC 需配合 build tag 与第三方库), zstd (max), UDP, Delta (default), LowBandwidth, RTT auto-switch")
 		os.Exit(0)
 	}
 
@@ -230,20 +237,20 @@ type ServerState struct {
 	quicCert        string
 	quicKey         string
 
-	mu              sync.Mutex
-	sessions        map[uint64]*Session
-	sessionIDGen    uint64
+	mu           sync.Mutex
+	sessions     map[uint64]*Session
+	sessionIDGen uint64
 
-	activeSessions  int64
-	totalSessions   int64
-	totalUpBytes    int64
-	totalDownBytes  int64
+	activeSessions       int64
+	totalSessions        int64
+	totalUpBytes         int64
+	totalDownBytes       int64
 	totalCompressedSaved int64
 
 	// 多传输层管理
-	transportMask   byte
-	kcpListener     net.Listener
-	quicListener    net.Listener
+	transportMask byte
+	kcpListener   net.Listener
+	quicListener  net.Listener
 }
 
 func (s *ServerState) newSessionID() uint64 {
@@ -316,34 +323,34 @@ func transportTypeName(t byte) string {
 // ============================================================
 
 type Session struct {
-	id                 uint64
-	conn               net.Conn
-	state              *mcpx.SessionState // 使用新的多传输层 SessionState
-	target             net.Conn
-	udpConn            *net.UDPConn
-	udpPort            int
-	chunkSize          int
-	heartbeat          int
-	compressDict       []byte
-	decompressDict     []byte
-	sendSeq            uint32
-	recvSeq            uint32
-	lastSent           []byte
-	lastRecv           []byte
-	udpEnabled         bool
-	deltaEnabled       bool
-	lowBandwidth       bool
-	closed             atomic.Bool
-	done               chan struct{}
-	verbose            bool
-	token              string
-	defaultChunk       int
-	defaultHB          int
-	compressEnabled    bool
-	dialTimeout        time.Duration
-	totalUpBytes       int64
-	totalDownBytes     int64
-	totalCompressed    int64
+	id              uint64
+	conn            net.Conn
+	state           *mcpx.SessionState // 使用新的多传输层 SessionState
+	target          net.Conn
+	udpConn         *net.UDPConn
+	udpPort         int
+	chunkSize       int
+	heartbeat       int
+	compressDict    []byte
+	decompressDict  []byte
+	sendSeq         uint32
+	recvSeq         uint32
+	lastSent        []byte
+	lastRecv        []byte
+	udpEnabled      bool
+	deltaEnabled    bool
+	lowBandwidth    bool
+	closed          atomic.Bool
+	done            chan struct{}
+	verbose         bool
+	token           string
+	defaultChunk    int
+	defaultHB       int
+	compressEnabled bool
+	dialTimeout     time.Duration
+	totalUpBytes    int64
+	totalDownBytes  int64
+	totalCompressed int64
 }
 
 func (s *ServerState) handleSession(client net.Conn) {
@@ -352,24 +359,24 @@ func (s *ServerState) handleSession(client net.Conn) {
 	sessionState.TransportMask = s.transportMask
 
 	session := &Session{
-		id:                 s.newSessionID(),
-		conn:               client,
-		state:              sessionState,
-		chunkSize:          s.defaultChunk,
-		heartbeat:          s.defaultHB,
-		udpEnabled:         s.udpEnabled,
-		deltaEnabled:       s.deltaEnabled,
-		lowBandwidth:       s.lowBandwidth,
-		verbose:            s.verbose,
-		token:              s.token,
-		defaultChunk:       s.defaultChunk,
-		defaultHB:          s.defaultHB,
-		compressEnabled:    s.compressEnabled,
-		done:               make(chan struct{}, 2),
-		dialTimeout:        s.dialTimeout,
-		totalUpBytes:       0,
-		totalDownBytes:     0,
-		totalCompressed:    0,
+		id:              s.newSessionID(),
+		conn:            client,
+		state:           sessionState,
+		chunkSize:       s.defaultChunk,
+		heartbeat:       s.defaultHB,
+		udpEnabled:      s.udpEnabled,
+		deltaEnabled:    s.deltaEnabled,
+		lowBandwidth:    s.lowBandwidth,
+		verbose:         s.verbose,
+		token:           s.token,
+		defaultChunk:    s.defaultChunk,
+		defaultHB:       s.defaultHB,
+		compressEnabled: s.compressEnabled,
+		done:            make(chan struct{}, 2),
+		dialTimeout:     s.dialTimeout,
+		totalUpBytes:    0,
+		totalDownBytes:  0,
+		totalCompressed: 0,
 	}
 
 	s.registerSession(session)
@@ -639,12 +646,12 @@ func (s *Session) pumpClientToTarget() {
 			serverTime := uint64(time.Now().UnixMilli())
 			clientTime, _, transportType, _ := mcpx.ParsePingPayload(frame.Payload)
 			rtt := uint16(time.Since(time.UnixMilli(int64(clientTime))).Milliseconds())
-			
+
 			// 更新传输层 RTT
 			if transportType > 0 {
 				s.state.UpdateTransportRTT(transportType, uint32(rtt))
 			}
-			
+
 			pathScore := s.state.GetPrimaryTransport().Score
 			pongPayload := mcpx.PongPayload(serverTime, clientTime, rtt, 0, transportType, pathScore)
 			mcpx.WriteFrameSimple(s.conn, mcpx.TypePong, mcpx.FlagHighPriority, pongPayload)
@@ -671,7 +678,7 @@ func (s *Session) pumpClientToTarget() {
 			now := uint64(time.Now().UnixMilli())
 			rtt := uint32(now - timestamp)
 			s.state.UpdateTransportRTT(probeTransport, rtt)
-			
+
 			// 回复探测结果
 			probeResp := mcpx.TransportProbePayload(probeID, probeTransport, now)
 			mcpx.WriteFrame(s.conn, mcpx.TypeTransportProbe, mcpx.FlagHighPriority, 0, probeResp)
@@ -867,8 +874,6 @@ func startQUICListener(port int, certFile, keyFile string, state *ServerState) n
 // 标准库压缩池（避免频繁分配）
 // ============================================================
 
-
-
 // ============================================================
 // 启动横幅
 // ============================================================
@@ -884,7 +889,7 @@ func printBanner(tcpPort int, enableKCP, enableQUIC bool, token string, compress
 	}
 	banner := `
 ╔══════════════════════════════════════════════════════════════════╗
-║                    mcproxy-relay v2.1.0                          ║
+║                    %-46s║
 ║           MC 全局网络代理中转服务端 - 单二进制零配置              ║
 ╠══════════════════════════════════════════════════════════════════╣
 ║  监听端口    : %d (TCP/KCP/QUIC 共用)                            ║
@@ -897,7 +902,7 @@ func printBanner(tcpPort int, enableKCP, enableQUIC bool, token string, compress
 ║  低带宽模式  : %v                                              ║
 ╚══════════════════════════════════════════════════════════════════╝
 `
-	fmt.Printf(banner, tcpPort, kcpStatus, quicStatus, maskToken(token), compress, udp, delta, lowBW)
+	fmt.Printf(banner, "mcproxy-relay v"+version, tcpPort, kcpStatus, quicStatus, maskToken(token), compress, udp, delta, lowBW)
 }
 
 func maskToken(t string) string {

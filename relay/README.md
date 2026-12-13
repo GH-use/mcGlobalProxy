@@ -4,7 +4,7 @@
 编译产物为**单二进制文件**（Linux / Windows / ARM64 各一个，约 2-3MB），
 **纯标准库 + 可选构建标签、零配置文件、命令行参数即配置**。
 
-> **核心变化 v2.1**：**三传输层并发运行 + 自动 RTT 动态切换 + zstd 最大压缩率 + 差分编码默认开启**。TCP/KCP/QUIC 三层同时在线、共享会话状态，服务端自动探测并选择最优传输层，备用层热备秒级切换，支持并发负载分担。
+> **实现状态说明**：本服务端当前**仅实现 TCP 传输层**。`-kcp` / `-quic` 是布尔 flag 存根，`startKCPListener`/`startQUICListener` 直接返回 `nil`，且 `go.mod` 无任何第三方依赖——横幅里的「开启」不代表真的启用了 KCP/QUIC。压缩使用标准库 `compress/flate`（DEFLATE，最高压缩率），**不是 zstd**。差分编码当前为死代码。详见[已知限制](../README.md#known-limitations)。
 
 ---
 
@@ -17,7 +17,7 @@
 │  SOCKS5 客户端                  │──SOCKS5 (7890)─▶│  MCPX v2.1 协议：            │
 │  socksHost=127.0.0.1            │                │  • TCP/KCP/QUIC 三层并发      │
 │  socksPort=7890                 │                │  • 自动 RTT 测量与动态切换     │
-│  relayAuthToken="xxx"           │                │  • zstd 最大压缩率（流式）     │
+│  relayAuthToken="xxx"           │                │  • DEFLATE 压缩（非 zstd）    │
 │  multiPathEnabled=true          │                │  • 差分编码默认开启（XOR）     │
 │                                 │                │  • UDP 转发（广播包/NAT穿透） │
 │                                 │                │  • 自适应心跳 RTT 测量      │
@@ -33,14 +33,14 @@
 |------|-----|-----------|
 | 传输层运行 | 单一协商，握手固定 | **TCP/KCP/QUIC 三层同时运行，共享会话状态** |
 | 切换机制 | 无（固定传输层） | **自动 RTT 测量，主传输层动态切换，备用热备秒级切换** |
-| 压缩 | zstd 自动协商 | **zstd 最大压缩率 + 分块流式传输** |
+| 压缩 | 可选协商 | **标准库 DEFLATE（最高压缩率），非 zstd** |
 | 差分编码 | 低带宽模式可选 | **默认开启（低带宽或非首包），XOR 差分显著省带宽** |
 | 负载分担 | 单路径 | **允许并发分担，高优先级走主路径，批量数据可并行** |
 
 **要点**：
 - **无 xray 配置**：客户端只开 SOCKS5（v2rayN 默认 7890 / clash 默认 7890），中转端只跑 `mcproxy-relay`
 - **自动协商**：所有高级特性在 MCPX v2.1 握手阶段一次性协商完成，用户**完全无感**
-- **单命令部署**：服务端 `./mcproxy-relay -p 25580 -t 令牌 -kcp :12345 -quic :12346` 即可运行，无配置文件
+- **单命令部署**：服务端 `./mcproxy-relay -p 25580 -t 令牌` 即可运行，无配置文件
 
 ---
 
@@ -50,13 +50,13 @@
 
 ```bash
 # Linux amd64（最常用，默认构建）
-./mcproxy-relay-linux-amd64 -p 25580 -t "强随机令牌" --kcp --quic
+./mcproxy-relay-linux-amd64 -p 25580 -t "强随机令牌" 
 
 # Windows amd64（需手动启用构建）
-./mcproxy-relay-windows-amd64.exe -p 25580 -t "强随机令牌" --kcp --quic
+./mcproxy-relay-windows-amd64.exe -p 25580 -t "强随机令牌" 
 
 # Linux arm64（需手动启用构建）
-./mcproxy-relay-linux-arm64 -p 25580 -t "强随机令牌" --kcp --quic
+./mcproxy-relay-linux-arm64 -p 25580 -t "强随机令牌" 
 ```
 
 **全部参数（均有合理默认值，`-t` 留空自动生成 32 位随机令牌）**：
@@ -66,14 +66,14 @@
 | `-p` | 25580 | **监听端口（TCP/KCP/QUIC 共用同一端口）** |
 | `-t` | *(自动生成)* | **鉴权令牌（留空自动生成 32 位随机字符串），必须与模组端 relayAuthToken 一致** |
 | `-d` | 10 | 连接目标 MC 服务器超时（秒） |
-| `--kcp` | false | **启用 KCP（共用 -p 端口，需 `-tags kcp` 编译）** |
+| -kcp | false | **存根，尚未实现**（无 kcp-go 依赖） |
 | `--quic` | false | **启用 QUIC（共用 -p 端口，需 `-tags quic` 编译）** |
 | `-quic-cert` | "" | QUIC TLS 证书文件（空=自动生成自签名） |
 | `-quic-key` | "" | QUIC TLS 私钥文件 |
 | `-max-sessions` | 10000 | 最大并发会话数 |
 | `-heartbeat` | 15 | 默认心跳间隔（秒） |
 | `-chunk` | 32768 | 默认分片大小（字节） |
-| `-compress` | true | 启用压缩（握手自动协商，zstd 最大压缩率） |
+| -compress | true | 启用压缩（compress/flate DEFLATE，非 zstd） |
 | `-udp` | true | 启用 UDP 转发 |
 | `-delta` | true | 启用差分编码（默认开启，XOR 差分） |
 | `-low-bw` | false | 低带宽模式（全局默认） |
@@ -89,7 +89,7 @@ After=network.target
 
 [Service]
 Type=simple
-ExecStart=/opt/mcproxy/mcproxy-relay-linux-amd64 -p 25580 -t "你的强随机令牌" --kcp --quic -v
+ExecStart=/opt/mcproxy/mcproxy-relay-linux-amd64 -p 25580 -t "你的强随机令牌"  -v
 Restart=always
 RestartSec=5
 User=nobody
@@ -204,7 +204,7 @@ GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o mcproxy-relay-lin
 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o mcproxy-relay-windows-amd64.exe ./cmd/mcproxy-relay
 ```
 
-> **GitHub Actions**：`.github/workflows/build-relay.yml` 支持 `workflow_dispatch` 手动触发，可选 Go 版本，默认仅构建 Linux amd64（最快），Windows amd64 和 Linux ARM64 需手动开启。
+> **GitHub Actions**：根目录 .github/workflows/build-all.yml 支持 workflow_dispatch 手动触发，一次构建 Linux amd64 / Linux ARM64 / Windows amd64 三份二进制，并可选发布 Release。
 
 ---
 
@@ -226,9 +226,9 @@ Score = RTT * 100 + LossPct * 500 + (1000000 / (Bandwidth + 1)) * 10 + Jitter * 
 - 评分越低越好
 - RTT 权重最高（100），丢包次之（500/百分比），带宽和抖动辅助
 
-### 2. zstd 最大压缩率 + 分块流式传输
+### 2. DEFLATE 压缩（标准库）
 - 握手协商压缩字典 ID，≥256B 载荷自动压缩，压缩后更小才发送
-- **使用 zstd 最大压缩级别（level 22）**，生产环境建议集成 `klauspost/compress/zstd`
+- **使用标准库 compress/flate 最高压缩级别**。注意：Java 端用 java.util.zip（zlib 封装），两者容器格式不兼容，统一之前请保持压缩关闭
 - 分块流式：大包分片时逐片压缩，内存占用恒定，无需缓冲完整大包
 
 ### 3. 差分编码默认开启（Delta Encoding，XOR 差分）
@@ -279,7 +279,7 @@ delta[i] = current[i] XOR previous[i]  (i < min(len(current), len(previous)))
 | 连接超时 / 握手无响应 | 1. 确认 v2rayN/clash SOCKS5 入站端口 7890 开启<br>2. 确认服务端 25580 端口防火墙放行<br>3. 检查服务端日志是否有 "TCP 监听" 启动信息 |
 | 进服后延迟高 / 丢包 | 1. 确认服务端开启了 KCP/QUIC（`-kcp`/`-quic` 参数）<br>2. 开启 `-v` 观察传输层切换日志<br>3. 开启 `lowBandwidthMode` 强制差分编码 |
 | UDP 不通（语音/广播不工作） | 1. 确认模组 `udpEnabled=true`、服务端 `-udp=true`<br>2. 检查服务端 UDP 端口是否被防火墙拦截<br>3. NAT 类型严格时可能需要 STUN/TURN 辅助（暂不支持） |
-| KCP/QUIC 未启用 | 确认编译时加了 `-tags kcp,quic`，且运行时传了 `-kcp :端口` / `-quic :端口` |
+| KCP/QUIC 未启用 | 预期行为：当前 KCP/QUIC 尚未实现，-kcp/-quic 只是存根 flag |
 
 ---
 

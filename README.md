@@ -1,203 +1,176 @@
-# mcGlobalProxy v2.1
+# mcGlobalProxy
 
-**Minecraft 1.20.1 Global Network Proxy Mod + Go Single-Binary Relay Server**
+**Minecraft 1.20.1 Forge mod + Go single-binary relay server for proxying Minecraft traffic through a SOCKS5 tunnel.**
 
-Zero xray configuration on both ends, single-command deployment. MCPX v2.1 protocol implements **TCP/KCP/QUIC multi-transport concurrency, automatic RTT measurement and dynamic switching, zstd maximum compression, differential encoding enabled by default, full UDP support, adaptive heartbeat**.
+Zero xray configuration on either end; deploy the relay with a single command.
 
-[中文文档 / Chinese Documentation](README_zh.md)
+[中文文档 / Chinese Documentation](README.zh-CN.md)
 
 ---
 
-## Architecture Overview
+## Contents
+
+- [How it works](#how-it-works)
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Build from source](#build-from-source)
+- [Continuous integration](#continuous-integration)
+- [Project layout](#project-layout)
+- [Known limitations](#known-limitations)
+- [License](#license)
+
+---
+
+## How it works
+
+Minecraft's client connects to the relay server, which dials the real server on your behalf. A local SOCKS5 client (v2rayN, clash, etc.) carries that hop over your existing proxy link, so you do not need to configure outbound rules on either machine.
 
 ```
-Local PC (Minecraft + v2rayN/clash)              Relay Server (single process mcproxy-relay)
-┌─────────────────────────────────┐                ┌─────────────────────────────┐
-│ Mod v2.1                        │                │  mcproxy-relay:25580        │
-│  SOCKS5 Client                  │──SOCKS5 (7890)─▶│  MCPX v2.1 Protocol:        │
-│  socksHost=127.0.0.1            │                │  • TCP/KCP/QUIC multi-transport│
-│  socksPort=7890                 │                │  • Auto RTT measurement & switch│
-│  relayAuthToken="xxx"           │                │  • zstd max compression (streaming)│
-│  multiPathEnabled=true          │                │  • Differential encoding (XOR) │
-│                                 │                │  • UDP forwarding (broadcast/NAT)│
-│                                 │                │  • Adaptive heartbeat RTT    │
-└─────────────────────────────────┘                │      │                      │
-                                                     │      ▼                      │
-                                                     │  Real MC Server           │
-                                                     └─────────────────────────────┘
+Local PC                                          Relay server (mcproxy-relay)
+┌──────────────────────────────┐                  ┌──────────────────────────────┐
+│ Minecraft + mod              │                  │ mcproxy-relay:25580          │
+│  └ SOCKS5 client 127.0.0.1   │ ── MCPX v2 ───▶  │  └ dials the real server     │
+│    :7890                     │    over tunnel   │                              │
+└──────────────────────────────┘                  └──────────────┬───────────────┘
+                                                                 ▼
+                                                    ┌──────────────────────────────┐
+                                                    │ Real Minecraft server        │
+                                                    └──────────────────────────────┘
 ```
 
----
+Two hops, one tunnel: the mod hands traffic to your local SOCKS5 client, the tunnel carries it to the relay, and the relay terminates the connection to the actual server.
 
-## Core Features
+## Features
 
-| Feature | Description |
-|---------|-------------|
-| **Multi-Transport Concurrency** | TCP/KCP/QUIC run simultaneously, sharing the same port and session state |
-| **Auto RTT Dynamic Switching** | 5-second probe interval, switch when score improves 20%, hot standby fallback |
-| **zstd Maximum Compression** | BEST_COMPRESSION level, chunked streaming, 256B threshold |
-| **Differential Encoding Enabled** | XOR differential, automatically enabled for non-first packets, significantly reduces bandwidth |
-| **Full UDP Support** | Broadcast packets, NAT traversal, voice data forwarding |
-| **Adaptive Heartbeat** | Reduce frequency when idle, increase when active, real-time RTT measurement |
-| **Zero Configuration Files** | Server runs with single command: `./mcproxy-relay -p 25580 --kcp --quic` |
-| **Auto Token Generation** | Leave `-t` empty to auto-generate 32-bit random string |
+| Feature | Status |
+|---|---|
+| SOCKS5 client integration (default `127.0.0.1:7890`) | Implemented |
+| MCPX v2 framed multiplexing with chunking | Implemented |
+| UDP forwarding | Implemented |
+| Adaptive heartbeat with RTT measurement | Implemented |
+| Token authentication | Implemented |
+| DEFLATE compression (`compress/flate`, best compression) | Implemented, disabled by default on the wire |
+| KCP / QUIC transports | **Not implemented** — flags exist but are stubs (`-kcp`, `-quic`) |
+| Differential (XOR) encoding | **Not active** — see [Known limitations](#known-limitations) |
 
----
+> Honest framing matters here. Earlier revisions of this README advertised "TCP/KCP/QUIC multi-transport concurrency" and "zstd level 22". Neither is true in the current code: KCP/QUIC are unimplemented stubs, and compression uses DEFLATE, not zstd. The table above reflects what the code actually does.
 
-## Quick Start
+## Quick start
 
-### 1. Relay Server (Linux/Windows/ARM64)
+### 1. Run the relay server
 
 ```bash
-# Linux amd64 (most common)
-./mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-random-token" --kcp --quic
+# Linux amd64
+./mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-token"
 
 # Windows amd64
-./mcproxy-relay-windows-amd64.exe -p 25580 -t "your-strong-random-token" --kcp --quic
+mcproxy-relay-windows-amd64.exe -p 25580 -t "your-strong-token"
 ```
 
-**Parameter Description**:
-- `-p`: Listening port (TCP/KCP/QUIC share the same port, default 25580)
-- `-t`: Authentication token (leave empty to auto-generate 32-bit random string, **must be copied to mod config**)
-- `--kcp`: Enable KCP (requires `-tags kcp` compilation)
-- `--quic`: Enable QUIC (requires `-tags quic` compilation)
+On first run with no `-t`, the relay generates a random token and prints it. Use the same token in the mod.
 
-**systemd Service**:
-```ini
-[Unit]
-Description=MC Global Proxy Relay v2.1
-After=network.target
+> `-kcp` and `-quic` are boolean flags. They are accepted but currently do nothing beyond printing "enabled" in the banner. Do **not** write `-kcp :12345` — a bare value after a boolean flag makes Go's `flag` parser stop, silently dropping every later flag.
 
-[Service]
-Type=simple
-ExecStart=/opt/mcproxy/mcproxy-relay-linux-amd64 -p 25580 -t "your-strong-random-token" --kcp --quic -v
-Restart=always
-RestartSec=5
-User=nobody
-LimitNOFILE=65535
+### 2. Enable a local SOCKS5 proxy
 
-[Install]
-WantedBy=multi-user.target
-```
+Point the mod at a running SOCKS5 endpoint (`127.0.0.1:7890` for v2rayN's default). The mod does not manage the tunnel for you.
 
-### 2. Local Client: Only Enable SOCKS5 Proxy
+### 3. Configure the mod
 
-**v2rayN**: Settings → Parameter Settings → Local Listening Port **7890** (default), SOCKS5 inbound
-
-**clash/mihomo**: `mixed-port: 7890`, configure outbound proxy node
-
-**No additional configuration needed**: No dokodemo-door, no local xray, no routing rules required.
-
-### 3. Mod Configuration (`.minecraft/config/mcglobalproxy.json`)
-
-Auto-generated on first launch, only core values need modification:
+Edit `.minecraft/config/mcglobalproxy.json` (or use the in-game screen if your build has one):
 
 ```json
 {
   "globalEnabled": true,
   "socksHost": "127.0.0.1",
   "socksPort": 7890,
-  "socksUsername": "",
-  "socksPassword": "",
-  "relayAuthToken": "Token exactly matching server -t",
-  "chunkSizeBytes": 32768,
-  "heartbeatIntervalSeconds": 15,
-  "udpEnabled": true,
-  "compressionEnabled": true,
-  "transportPreference": 0,
-  "multiPathEnabled": true,
-  "lowBandwidthMode": false,
-  "captureVerboseLog": false,
-  "statsIntervalSeconds": 30,
-  "excludeHosts": ["localhost"],
-  "serverBypass": {}
+  "relayAuthToken": "your-strong-token",
+  "multiPathEnabled": true
 }
 ```
 
-**Must Modify**:
-- `relayAuthToken`: Must exactly match server `-t` (if server left empty auto-generated, copy generated token here)
-- `socksHost` / `socksPort`: Point to your SOCKS5 inbound (v2rayN default `127.0.0.1:7890`)
+## Configuration
 
----
+Key `mcglobalproxy.json` fields:
 
-## Project Structure
+| Key | Default | Meaning |
+|---|---|---|
+| `globalEnabled` | `true` | Master switch for proxying |
+| `socksHost` / `socksPort` | `127.0.0.1` / `7890` | Local SOCKS5 endpoint |
+| `relayAuthToken` | `""` | Must match the relay's `-t` value |
+| `multiPathEnabled` | `false` | Multi-transport preference |
+| `serverBypass` | `{}` | Per-server opt-out map |
 
-```
-mcGlobalProxy/
-├── mod/                    # Forge Mod (1.20.1)
-│   ├── src/main/java/com/mcglobalproxy/
-│   │   ├── config/ProxyConfig.java          # Minimal config
-│   │   ├── proxy/ProxyPipelineInstaller.java# Unified SOCKS5 relay access
-│   │   ├── proxy/RelayClientHandler.java    # MCPX v2.1 client implementation
-│   │   ├── proxy/Socks5ConnectHandler.java  # SOCKS5 client handshake
-│   │   ├── gui/ProxyConfigScreen.java       # Multiplayer menu GUI settings
-│   │   └── gui/ServerBypassScreen.java      # Per-server bypass management
-│   ├── build.gradle
-│   ├── gradle.properties
-│   ├── settings.gradle
-│   └── .github/workflows/build-mod.yml
-│
-├── relay/                  # Go Relay Server (single binary, zero-configuration)
-│   ├── cmd/mcproxy-relay/main.go           # Entry point, CLI args are config
-│   ├── internal/mcpx/mcpx.go               # MCPX v2.1 protocol stack
-│   ├── go.mod
-│   └── .github/workflows/build-relay.yml
-│
-└── DEPLOYMENT_GUIDE.md       # Full deployment guide
-```
+## Build from source
 
----
+### Mod (Forge 1.20.1)
 
-## Build from Source
+Requires JDK 17. `gradle-wrapper.jar` is intentionally not committed (`.gitignore` excludes it).
 
-### Mod
 ```bash
 cd mod
-./gradlew build -x runClient --no-daemon --parallel
+gradle build -x runClient
 # Output: build/libs/mc-global-proxy-*.jar
 ```
 
-### Relay Server
+CI does not rely on a committed wrapper either — it uses `gradle/actions/setup-gradle` with an explicit Gradle 8.5, which sidesteps the missing wrapper jar entirely.
+
+### Relay server (Go 1.22+)
+
+Pure standard library, no third-party dependencies, `CGO_ENABLED=0` friendly.
+
 ```bash
 cd relay
+go build -trimpath -ldflags "-s -w" -o dist/mcproxy-relay ./cmd/mcproxy-relay
 
-# Standard build (TCP only, standard library, zero third-party dependencies)
-go build -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
-
-# Enable KCP
-go build -tags kcp -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
-
-# Enable QUIC
-go build -tags quic -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
-
-# Enable both (recommended: multi-transport concurrency)
-go build -tags "kcp,quic" -trimpath -ldflags "-s -w" -o mcproxy-relay ./cmd/mcproxy-relay
+# Cross-compile
+GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o dist/mcproxy-relay-linux-arm64 ./cmd/mcproxy-relay
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o dist/mcproxy-relay-windows-amd64.exe ./cmd/mcproxy-relay
 ```
 
----
+`-tags kcp,quic` currently produces a binary byte-identical in behaviour to the default build, because no `//go:build` constrained files exist yet.
 
-## GitHub Actions Auto-Build
+## Continuous integration
 
-This project uses **two independent workflows** with **caching** for efficient builds:
+`.github/workflows/build-all.yml` builds three artifacts and, when a version is supplied, publishes them:
 
-| Workflow | Location | Artifact | Caching |
-|----------|----------|----------|---------|
-| `build-mod.yml` | `mod/.github/workflows/` | `mc-global-proxy-*.jar` | Gradle dependencies cached |
-| `build-relay.yml` | `relay/.github/workflows/` | `mcproxy-relay-*` | Go modules cached |
+| Job | Output |
+|---|---|
+| `build-mod` | `mod-jar` → `mc-global-proxy-*.jar` |
+| `build-relay` | `relay-<os>-<arch>` → `mcproxy-relay-<os>-<arch>[.exe]` |
+| `release` | GitHub Release with all binaries + `SHA256SUMS.txt` |
 
-**Usage**:
-1. Go to GitHub repository → Actions
-2. Select workflow → Run workflow
-3. Fill in version number (e.g., `1.0.1`), optionally select Java/Go version
-4. Click Run workflow, download from Releases after completion
+Trigger it manually (**Actions → Build & Release → Run workflow**) and supply a version, or push to `main`/`master` to build without releasing.
 
-**Caching Benefits**:
-- Mod build: Gradle dependencies cached, only recompiles Java code
-- Relay build: Go modules cached, only recompiles Go code
-- Independent builds: Update mod without recompiling relay, or vice versa
+## Project layout
 
----
+```
+mcGlobalProxy/
+├── .github/workflows/build-all.yml   # CI: mod + relay + release
+├── mod/                              # Forge 1.20.1 mod
+│   ├── src/main/java/com/mcglobalproxy/
+│   │   ├── capture/                  # packet capture + traffic accounting
+│   │   ├── config/                   # ProxyConfig persistence
+│   │   ├── gui/                      # in-game configuration screens
+│   │   ├── mixin/                    # Connection hooks
+│   │   └── proxy/                    # SOCKS5 + MCPX framing + pipeline
+│   └── relay/RelayServer.java        # legacy MCPX v1 server, not built or shipped
+└── relay/                            # Go relay server
+    ├── cmd/mcproxy-relay/main.go     # entrypoint, flags, session handling
+    └── internal/mcpx/mcpx.go         # MCPX frame codec + handshake
+```
+
+## Known limitations
+
+These are tracked, not hidden:
+
+- **KCP/QUIC are stubs.** `startKCPListener`/`startQUICListener` return `nil`; no third-party libraries are imported.
+- **Compression is DEFLATE, not zstd.** Go uses `compress/flate` while the Java side uses `java.util.zip` (zlib-wrapped), so the two are not wire-compatible. Leave compression off until the container format is unified.
+- **Differential encoding never engages.** `deltaEncode` always emits `len+1` bytes while the selection condition requires `< len`, so the branch is dead. Its 1-byte length field would also truncate lengths above 255 if it ever did run.
+- **`mod/relay/RelayServer.java` is legacy.** It speaks MCPX v1 (10-byte header, version 1) while the mod speaks v2 (11-byte header, version 2). It is outside `src/main/java`, so it is neither compiled nor packaged. Retained for reference only.
+- **No automated tests** in `relay/`. The frame codec and handshake layout deserve unit tests before either side is refactored.
 
 ## License
 
-MIT License - See source file headers in subdirectories.
+See the repository for license terms.

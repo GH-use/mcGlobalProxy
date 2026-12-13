@@ -53,8 +53,8 @@
 | `src/main/java/com/mcglobalproxy/gui/ServerBypassScreen.java` | 逐服务器绕过管理子界面 |
 | `src/main/java/com/mcglobalproxy/gui/ClientGuiEvents.java` | Forge 事件订阅：主菜单/多人菜单添加"代理设置"按钮 |
 | `src/main/java/com/mcglobalproxy/mixin/MultiplayerScreenMixin.java` | Mixin：多人游戏界面注入"代理设置"按钮 |
-| `relay/RelayServer.java` | Java 版中转服务端（备用，纯 JDK 零依赖） |
-| `../go-relay/.../mc-proxy-go/` | **Go 版中转服务端（推荐：单二进制、零配置、构建标签可选 KCP/QUIC）** |
+| `relay/RelayServer.java` | 遗留 MCPX v1 服务端，不参与编译与打包，仅作参考 |
+| `../relay/` | **Go 版中转服务端（推荐：单二进制、零配置）** |
 
 ---
 
@@ -145,7 +145,7 @@ cd mc-global-proxy-mod
 # 产物：build/libs/mc-global-proxy-1.0.0.jar
 ```
 
-> **GitHub Actions 手动构建**：`mc-mod/.github/workflows/build-mod.yml` 支持 `workflow_dispatch`，可选 Java 17/21。
+> **GitHub Actions 手动构建**：根目录 `.github/workflows/build-all.yml` 支持 `workflow_dispatch`，可选 Java 17/21，同时构建模组与中转端。
 
 ### 2. 启动中转服务端（推荐 Go 版单二进制）
 
@@ -186,7 +186,7 @@ LimitNOFILE=65535
 WantedBy=multi-user.target
 ```
 
-> **GitHub Actions 多平台构建**：`go-relay/.github/workflows/build-relay.yml` 支持 `workflow_dispatch`，默认仅构建 Linux amd64（最快），Windows amd64 和 Linux ARM64 需手动开启。
+> **GitHub Actions 多平台构建**：根目录 `.github/workflows/build-all.yml` 支持 `workflow_dispatch`，一次构建 Linux amd64、Linux ARM64、Windows amd64 三份中转端二进制，并可选发布 Release。
 
 ### 3. 本地客户端：仅开启 SOCKS5 代理
 
