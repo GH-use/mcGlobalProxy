@@ -51,7 +51,7 @@ Minecraft 客户端连接到中转服务端，由服务端代为连接真实服�
 | 自适应心跳与 RTT 测量 | 已实现 |
 | 令牌鉴权 | 已实现 |
 | DEFLATE 压缩（`compress/flate`，最高压缩率） | 已实现，默认不在链路上启用 |
-| KCP / QUIC 传输层 | **未实现** — 仅有 flag 存根（`-kcp`、`-quic`） |
+| KCP / QUIC 传输层 | **未实现** — 传入 `-kcp` / `-quic` 会直接报错退出（fail-fast） |
 | 差分（XOR）编码 | **未生效** — 见[已知限制](#已知限制) |
 
 > 这里的坦白很重要。本 README 的早期版本宣称「TCP/KCP/QUIC 三传输层并发」和「zstd level 22」，两者都不成立：KCP/QUIC 是未实现的存根，压缩用的是 DEFLATE 而非 zstd。上表反映代码的真实行为。
@@ -165,11 +165,11 @@ mcGlobalProxy/
 
 以下问题均已记录在案，不做隐瞒：
 
-- **KCP/QUIC 是存根。** `startKCPListener`/`startQUICListener` 直接返回 `nil`，也没有引入任何第三方库。
-- **压缩是 DEFLATE 而非 zstd。** Go 侧用 `compress/flate`，Java 侧用 `java.util.zip`（zlib 封装），两者在链路上不兼容。在统一容器格式之前请保持压缩关闭。
-- **差分编码永不生效。** `deltaEncode` 恒输出 `len+1` 字节，而启用条件要求 `< len`，因此该分支是死代码；即便真的跑起来，1 字节长度字段也会把超过 255 的长度截断。
-- **`mod/relay/RelayServer.java` 是遗留代码。** 它说 MCPX v1（10 字节帧头、版本 1），而模组说 v2（11 字节帧头、版本 2）。它位于 `src/main/java` 之外，既不参与编译也不参与打包，仅作参考保留。
-- **`relay/` 下没有任何自动化测试。** 在重构任一端之前，帧编解码与握手布局值得先补单元测试。
+- **KCP/QUIC 直接报错退出。** `startKCPListener`/`startQUICListener` 已删除，传入参数现在是 `log.Fatalf` 而非假装可用。未引入任何第三方库。
+- **压缩是 DEFLATE 而非 zstd。** 两端现在都用 raw DEFLATE（Go `compress/flate`，Java `Deflater(level, nowrap=true)`），本版本起线上兼容。早期版本把 zlib 封装和 raw flate 混用，会导致数据损坏。
+- **差分编码已移除。** `deltaEncode` 恒输出 `len+1` 字节而选用条件要求 `< len`，数学上是死分支；其解码端也没有基准（`lastRecv` 从不更新），真启用只会产出乱码。代码已删除；收到 DELTA 帧会告警丢弃。
+- **`mod/relay/RelayServer.java` 已删除。** 它说的是 MCPX v1（10 字节帧头、版本 1）而模组用 v2，且在 `src/main/java` 之外从未参与编译。与其留作误导性死代码，不如移除。
+- **已有协议测试**：`relay/internal/mcpx/mcpx_test.go`（17 个用例：握手布局含真实 Java 字节布局、帧粘包/半包、PING/PONG/OPEN/UDP 偏移）。CI 会跑 `go test ./...`。
 
 ## 许可证
 

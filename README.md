@@ -1,4 +1,4 @@
-# mcGlobalProxy
+﻿# mcGlobalProxy
 
 **Minecraft 1.20.1 Forge mod + Go single-binary relay server for proxying Minecraft traffic through a SOCKS5 tunnel.**
 
@@ -51,7 +51,7 @@ Two hops, one tunnel: the mod hands traffic to your local SOCKS5 client, the tun
 | Adaptive heartbeat with RTT measurement | Implemented |
 | Token authentication | Implemented |
 | DEFLATE compression (`compress/flate`, best compression) | Implemented, disabled by default on the wire |
-| KCP / QUIC transports | **Not implemented** — flags exist but are stubs (`-kcp`, `-quic`) |
+| KCP / QUIC transports | **Not implemented** — passing `-kcp` / `-quic` exits with an error (fail-fast) |
 | Differential (XOR) encoding | **Not active** — see [Known limitations](#known-limitations) |
 
 > Honest framing matters here. Earlier revisions of this README advertised "TCP/KCP/QUIC multi-transport concurrency" and "zstd level 22". Neither is true in the current code: KCP/QUIC are unimplemented stubs, and compression uses DEFLATE, not zstd. The table above reflects what the code actually does.
@@ -165,9 +165,9 @@ mcGlobalProxy/
 
 These are tracked, not hidden:
 
-- **KCP/QUIC are stubs.** `startKCPListener`/`startQUICListener` return `nil`; no third-party libraries are imported.
+- **KCP/QUIC exit with an error.** `startKCPListener`/`startQUICListener` were removed; the flags now `log.Fatalf` instead of pretending to work. No third-party libraries are imported.
 - **Compression is DEFLATE, not zstd.** Go uses `compress/flate` while the Java side uses `java.util.zip` (zlib-wrapped), so the two are not wire-compatible. Leave compression off until the container format is unified.
-- **Differential encoding never engages.** `deltaEncode` always emits `len+1` bytes while the selection condition requires `< len`, so the branch is dead. Its 1-byte length field would also truncate lengths above 255 if it ever did run.
+- **Differential encoding was removed.** `deltaEncode` always emitted `len+1` bytes while the selection condition required `< len`, so the branch was mathematically dead; its decoder also had no baseline (`lastRecv` was never updated), so enabling it would have produced garbage. The code is gone; incoming DELTA frames are dropped with a warning.
 - **`mod/relay/RelayServer.java` is legacy.** It speaks MCPX v1 (10-byte header, version 1) while the mod speaks v2 (11-byte header, version 2). It is outside `src/main/java`, so it is neither compiled nor packaged. Retained for reference only.
 - **No automated tests** in `relay/`. The frame codec and handshake layout deserve unit tests before either side is refactored.
 

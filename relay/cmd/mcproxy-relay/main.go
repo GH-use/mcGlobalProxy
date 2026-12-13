@@ -84,16 +84,21 @@ func main() {
 	)
 	flag.Parse()
 
+	// -version 必须最先处理：它只是查询元信息，不应产生任何副作用。
+	// 旧实现把令牌自动生成放在它之前，导致 `-version` 也打印一行
+	// 「自动生成鉴权令牌: xxx」到 stderr —— 既不必要，也会让脚本误判。
+	if *showVersion {
+		fmt.Printf("mcproxy-relay v%s (Go %s, %s/%s, built %s)\n",
+			version, runtime.Version(), runtime.GOOS, runtime.GOARCH, buildTime)
+		fmt.Println("Features: TCP only | raw DEFLATE (not zstd) | UDP forward | LowBandwidth | heartbeat RTT")
+		fmt.Println("Not implemented: KCP, QUIC, delta encoding (use of -kcp/-quic exits with an error)")
+		os.Exit(0)
+	}
+
 	// 令牌自动生成：留空则生成 32 位大小写字母+数字随机字符串
 	if *token == "" {
 		*token = generateRandomToken(32)
 		log.Printf("[main] 自动生成鉴权令牌: %s", *token)
-	}
-
-	if *showVersion {
-		fmt.Printf("mcproxy-relay v%s (Go %s, %s/%s, built %s)\n", version, runtime.Version(), runtime.GOOS, runtime.GOARCH, buildTime)
-		fmt.Println("Features: TCP (KCP/QUIC 需配合 build tag 与第三方库), zstd (max), UDP, Delta (default), LowBandwidth, RTT auto-switch")
-		os.Exit(0)
 	}
 
 	// 打印启动横幅
