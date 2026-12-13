@@ -99,7 +99,7 @@ jobs:
           echo "name=$(basename "${release[0]}")" >> "$GITHUB_OUTPUT"
 
       - name: Upload mod artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: mod-jar
           # 关键：上传目录固定为 mod，下载后即为 <dest>/build/libs/*.jar
@@ -110,7 +110,7 @@ jobs:
 
       - name: Upload mod diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: mod-build-logs
           path: |
@@ -190,7 +190,7 @@ jobs:
           ls -lh dist/
 
       - name: Upload relay artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: relay-${{ matrix.goos }}-${{ matrix.goarch }}
           path: relay/dist/mcproxy-relay-${{ matrix.goos }}-${{ matrix.goarch }}*
@@ -208,7 +208,7 @@ jobs:
 
     steps:
       - name: Download all artifacts
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
           merge-multiple: false
