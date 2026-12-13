@@ -101,7 +101,29 @@ func main() {
 		log.Printf("[main] 自动生成鉴权令牌: %s", *token)
 	}
 
-	// 打印启动横幅
+	// ---- 参数可行性校验（必须在打印 banner 之前）----
+	// KCP/QUIC 是空存根：旧行为是「打印开启、实际什么都不做」，并把这些 bit
+	// 塞进 transportMask 通告给客户端 —— 等于对客户端撒谎，客户端会尝试协商
+	// 一个根本不存在于监听端的传输层。
+	// 这里改为 fail-fast，且放在 banner 之前：否则用户会先看到完整的启动框
+	// 再看到报错，误以为启动成功。
+	if *enableKCP {
+		log.Fatalf("[main] -kcp 未实现：本二进制不含 KCP 传输层（需引入 kcp-go 并重新构建）。" +
+			"为避免误导，直接退出。请移除 -kcp 参数。")
+	}
+	if *enableQUIC {
+		log.Fatalf("[main] -quic 未实现：本二进制不含 QUIC 传输层（需引入 quic-go 并重新构建）。" +
+			"为避免误导，直接退出。请移除 -quic 参数。")
+	}
+	// -delta 保留参数但不生效：显式说明，不静默忽略
+	if *enableDelta {
+		log.Printf("[main] 注意：-delta 已废弃，差分编码实现有缺陷，本版本强制关闭")
+	}
+	// -quic-cert / -quic-key 仅在 QUIC 实现后有意义，这里显式读取避免「未使用」歧义
+	_ = *quicCert
+	_ = *quicKey
+
+	// 打印启动横幅（此时参数已确认可用）
 	printBanner(*listenPort, *token, *enableCompress, *enableUDP, *lowBandwidth)
 
 	// 全局状态
@@ -120,26 +142,6 @@ func main() {
 		sessionIDGen:    0,
 		transportMask:   0x01, // 仅 TCP 真实可用
 	}
-
-	// KCP/QUIC 是空存根：旧行为是「打印开启、实际什么都不做」，
-	// 并把这些 transport bit 塞进 transportMask 通告给客户端 —— 等于对客户端撒谎，
-	// 客户端会尝试协商一个根本不存在于监听端的传输层。
-	// 这里改为 fail-fast，宁可启动失败也不让用户以为有兜底。
-	if *enableKCP {
-		log.Fatalf("[main] -kcp 未实现：本二进制不含 KCP 传输层（需引入 kcp-go 并重新构建）。" +
-			"为避免误导，直接退出。请移除 -kcp 参数。")
-	}
-	if *enableQUIC {
-		log.Fatalf("[main] -quic 未实现：本二进制不含 QUIC 传输层（需引入 quic-go 并重新构建）。" +
-			"为避免误导，直接退出。请移除 -quic 参数。")
-	}
-	// -delta 保留参数但不生效：显式说明，不静默忽略
-	if *enableDelta {
-		log.Printf("[main] 注意：-delta 已废弃，差分编码实现有缺陷，本版本强制关闭")
-	}
-	// -quic-cert / -quic-key 仅在 QUIC 实现后有意义，这里显式读取避免「未使用」歧义
-	_ = *quicCert
-	_ = *quicKey
 
 	// 信号处理（优雅关闭）
 	sigCh := make(chan os.Signal, 1)
