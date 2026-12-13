@@ -71,6 +71,7 @@ public class ProxyConfigScreen extends Screen {
                 config.globalEnabled) {
             @Override
             public void onPress() {
+                super.onPress(); // 必须调用：由父类翻转 Checkbox.selected，否则状态永不改变
                 config.globalEnabled = !config.globalEnabled;
                 this.setMessage(Component.literal(config.globalEnabled ? "全局代理：已开启" : "全局代理：已关闭"));
                 LOGGER.info("全局代理开关切换：{}", config.globalEnabled ? "开启" : "关闭");
@@ -138,6 +139,7 @@ public class ProxyConfigScreen extends Screen {
                 config.compressionEnabled) {
             @Override
             public void onPress() {
+                super.onPress();
                 config.compressionEnabled = !config.compressionEnabled;
                 this.setMessage(Component.literal(config.compressionEnabled ? "zstd 压缩：开启" : "zstd 压缩：关闭"));
             }
@@ -152,6 +154,7 @@ public class ProxyConfigScreen extends Screen {
                 config.udpEnabled) {
             @Override
             public void onPress() {
+                super.onPress();
                 config.udpEnabled = !config.udpEnabled;
                 this.setMessage(Component.literal(config.udpEnabled ? "UDP 转发：开启" : "UDP 转发：关闭"));
             }
@@ -166,6 +169,7 @@ public class ProxyConfigScreen extends Screen {
                 config.multiPathEnabled) {
             @Override
             public void onPress() {
+                super.onPress();
                 config.multiPathEnabled = !config.multiPathEnabled;
                 this.setMessage(Component.literal(config.multiPathEnabled ? "多路径并发：开启" : "多路径并发：关闭"));
             }
@@ -180,6 +184,7 @@ public class ProxyConfigScreen extends Screen {
                 config.lowBandwidthMode) {
             @Override
             public void onPress() {
+                super.onPress();
                 config.lowBandwidthMode = !config.lowBandwidthMode;
                 this.setMessage(Component.literal(config.lowBandwidthMode ? "低带宽模式：开启" : "低带宽模式：关闭"));
             }
@@ -299,10 +304,14 @@ public class ProxyConfigScreen extends Screen {
         drawX = this.width / 2 - textWidth / 2;
         pPoseStack.drawString(this.font, hintText, drawX, this.height - 25, 0xAAAAAA);
 
-        String hintText2 = "§7 高级特性 (KCP/QUIC/zstd/UDP/差分编码/多路径) 由 MCPX v2.1 握手自动协商，三层并发 RTT 动态切换";
+        String hintText2 = "§7 高级特性由 MCPX v2.1 握手自动协商（压缩/UDP/低带宽可用，KCP/QUIC 需服务端支持）";
         textWidth = this.font.width(hintText2);
         drawX = this.width / 2 - textWidth / 2;
         pPoseStack.drawString(this.font, hintText2, drawX, this.height - 12, 0xAAAAAA);
+
+        // 关键：必须调用 super.render，否则所有子控件（输入框/复选框/按钮）都不会渲染，
+        // 界面只剩背景和标题文字 —— 这就是「打开设置白屏」的根因。
+        super.render(pPoseStack, mouseX, mouseY, partialTick);
     }
 
     @Override

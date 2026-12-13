@@ -33,6 +33,7 @@ import (
 	"crypto/rand"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net"
@@ -76,7 +77,7 @@ func main() {
 		chunkSize      = flag.Int("chunk", 32768, "默认分片大小（字节）")
 		enableCompress = flag.Bool("compress", true, "启用 zstd 压缩（最大压缩率）")
 		enableUDP      = flag.Bool("udp", true, "启用 UDP 转发")
-		enableDelta    = flag.Bool("delta", true, "启用差分编码（默认开启，XOR 差分）")
+		enableDelta    = flag.Bool("delta", false, "已废弃：差分编码实现有缺陷，本版本强制关闭（仅保留参数以兼容旧脚本）")
 		lowBandwidth   = flag.Bool("low-bw", false, "低带宽模式（全局默认）")
 		verbose        = flag.Bool("v", false, "详细日志")
 		showVersion    = flag.Bool("version", false, "显示版本并退出")
@@ -96,7 +97,7 @@ func main() {
 	}
 
 	// 打印启动横幅
-	printBanner(*listenPort, *enableKCP, *enableQUIC, *token, *enableCompress, *enableUDP, *enableDelta, *lowBandwidth)
+	printBanner(*listenPort, *token, *enableCompress, *enableUDP, *lowBandwidth)
 
 	// 全局状态
 	state := &ServerState{
@@ -107,25 +108,33 @@ func main() {
 		defaultChunk:    *chunkSize,
 		compressEnabled: *enableCompress,
 		udpEnabled:      *enableUDP,
-		deltaEnabled:    *enableDelta,
+		deltaEnabled:    false, // 差分编码已废弃（实现有缺陷），强制关闭
 		lowBandwidth:    *lowBandwidth,
 		verbose:         *verbose,
 		sessions:        make(map[uint64]*Session),
 		sessionIDGen:    0,
-		transportMask:   0x01, // 默认 TCP
-		enableKCP:       *enableKCP,
-		enableQUIC:      *enableQUIC,
-		quicCert:        *quicCert,
-		quicKey:         *quicKey,
+		transportMask:   0x01, // 仅 TCP 真实可用
 	}
 
-	// 设置可用传输层掩码
+	// KCP/QUIC 是空存根：旧行为是「打印开启、实际什么都不做」，
+	// 并把这些 transport bit 塞进 transportMask 通告给客户端 —— 等于对客户端撒谎，
+	// 客户端会尝试协商一个根本不存在于监听端的传输层。
+	// 这里改为 fail-fast，宁可启动失败也不让用户以为有兜底。
 	if *enableKCP {
-		state.transportMask |= 0x02
+		log.Fatalf("[main] -kcp 未实现：本二进制不含 KCP 传输层（需引入 kcp-go 并重新构建）。" +
+			"为避免误导，直接退出。请移除 -kcp 参数。")
 	}
 	if *enableQUIC {
-		state.transportMask |= 0x04
+		log.Fatalf("[main] -quic 未实现：本二进制不含 QUIC 传输层（需引入 quic-go 并重新构建）。" +
+			"为避免误导，直接退出。请移除 -quic 参数。")
 	}
+	// -delta 保留参数但不生效：显式说明，不静默忽略
+	if *enableDelta {
+		log.Printf("[main] 注意：-delta 已废弃，差分编码实现有缺陷，本版本强制关闭")
+	}
+	// -quic-cert / -quic-key 仅在 QUIC 实现后有意义，这里显式读取避免「未使用」歧义
+	_ = *quicCert
+	_ = *quicKey
 
 	// 信号处理（优雅关闭）
 	sigCh := make(chan os.Signal, 1)
@@ -138,26 +147,6 @@ func main() {
 		log.Fatalf("TCP 监听失败 %s: %v", tcpAddr, err)
 	}
 	log.Printf("[main] TCP 监听 %s", tcpAddr)
-
-	// KCP 监听（可选，共用同一端口）
-	var kcpLn net.Listener
-	if *enableKCP {
-		kcpLn = startKCPListener(*listenPort, state)
-		if kcpLn != nil {
-			log.Printf("[main] KCP 监听 %s (共用端口)", tcpAddr)
-			defer kcpLn.Close()
-		}
-	}
-
-	// QUIC 监听（可选，共用同一端口）
-	var quicLn net.Listener
-	if *enableQUIC {
-		quicLn = startQUICListener(*listenPort, *quicCert, *quicKey, state)
-		if quicLn != nil {
-			log.Printf("[main] QUIC 监听 %s (共用端口)", tcpAddr)
-			defer quicLn.Close()
-		}
-	}
 
 	// 启动传输层探测与切换管理器
 	go state.transportManager()
@@ -190,14 +179,8 @@ func main() {
 	<-sigCh
 	log.Println("[main] 收到关闭信号，正在优雅停止...")
 
-	// 关闭监听器
+	// 关闭监听器（只有 TCP 一个）
 	tcpLn.Close()
-	if kcpLn != nil {
-		kcpLn.Close()
-	}
-	if quicLn != nil {
-		quicLn.Close()
-	}
 
 	// 等待所有会话结束（最多 10 秒）
 	deadline := time.Now().Add(10 * time.Second)
@@ -232,10 +215,6 @@ type ServerState struct {
 	deltaEnabled    bool
 	lowBandwidth    bool
 	verbose         bool
-	enableKCP       bool
-	enableQUIC      bool
-	quicCert        string
-	quicKey         string
 
 	mu           sync.Mutex
 	sessions     map[uint64]*Session
@@ -249,8 +228,6 @@ type ServerState struct {
 
 	// 多传输层管理
 	transportMask byte
-	kcpListener   net.Listener
-	quicListener  net.Listener
 }
 
 func (s *ServerState) newSessionID() uint64 {
@@ -293,10 +270,11 @@ func (s *ServerState) transportManager() {
 						transportTypeName(session.state.GetPrimaryTransport().TransportType),
 						transportTypeName(newTransport))
 					session.state.SwitchPrimaryTransport(newTransport)
-					// 发送切换指令给客户端
+					// 发送切换指令给客户端（必须走 s.writeFrame 串行化，
+					// 否则会与 pump goroutine 的 DATA 帧字节交错）
 					switchPayload := mcpx.TransportSwitchPayload(newTransport, 1, 2000) // reason=1: RTT优化, 2秒宽限期
 					if session.conn != nil {
-						mcpx.WriteFrame(session.conn, mcpx.TypeTransportSwitch, mcpx.FlagHighPriority, 0, switchPayload)
+						session.writeFrame(mcpx.TypeTransportSwitch, mcpx.FlagHighPriority, 0, switchPayload)
 					}
 				}
 			}
@@ -323,34 +301,57 @@ func transportTypeName(t byte) string {
 // ============================================================
 
 type Session struct {
-	id              uint64
-	conn            net.Conn
-	state           *mcpx.SessionState // 使用新的多传输层 SessionState
-	target          net.Conn
-	udpConn         *net.UDPConn
-	udpPort         int
-	chunkSize       int
-	heartbeat       int
-	compressDict    []byte
-	decompressDict  []byte
-	sendSeq         uint32
-	recvSeq         uint32
-	lastSent        []byte
-	lastRecv        []byte
-	udpEnabled      bool
-	deltaEnabled    bool
-	lowBandwidth    bool
-	closed          atomic.Bool
-	done            chan struct{}
-	verbose         bool
-	token           string
-	defaultChunk    int
-	defaultHB       int
+	id             uint64
+	conn           net.Conn
+	state          *mcpx.SessionState // 使用新的多传输层 SessionState
+	target         net.Conn
+	udpConn        *net.UDPConn
+	udpPort        int
+	chunkSize      int
+	heartbeat      int
+	compressDict   []byte
+	decompressDict []byte
+	sendSeq        uint32
+	recvSeq        uint32
+	lastSent       []byte
+	lastRecv       []byte
+	udpEnabled     bool
+	deltaEnabled   bool
+	lowBandwidth   bool
+	closed         atomic.Bool
+	done           chan struct{}
+	verbose        bool
+	token          string
+	defaultChunk   int
+	defaultHB      int
+
+	// writeMu 串行化所有对 s.conn 的写操作。
+	// 多个 goroutine 会并发写同一 net.Conn：
+	//   pumpClientToTarget 写 PONG / UDPBindOK / TransportProbe
+	//   pumpTargetToClient 写 DATA
+	//   startUDPListener   写 UDPData
+	//   transportManager   写 TransportSwitch
+	// 而 mcpx.WriteFrame 是「先算总长再一次性写」，并发调用会让两帧的字节
+	// 交错落盘，对端解析时帧边界错位 → 整个会话 corruption。
+	writeMu sync.Mutex
+
 	compressEnabled bool
 	dialTimeout     time.Duration
 	totalUpBytes    int64
 	totalDownBytes  int64
 	totalCompressed int64
+}
+
+// writeFrame 串行化写入：所有发往客户端的帧都必须走这里，不允许直连 s.conn.Write。
+func (s *Session) writeFrame(typ byte, flags byte, seq uint32, payload []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return mcpx.WriteFrame(s.conn, typ, flags, seq, payload)
+}
+
+// writeFrameSimple 串行化的简化版（无 sequenceId）
+func (s *Session) writeFrameSimple(typ byte, flags byte, payload []byte) error {
+	return s.writeFrame(typ, flags, 0, payload)
 }
 
 func (s *ServerState) handleSession(client net.Conn) {
@@ -383,6 +384,18 @@ func (s *ServerState) handleSession(client net.Conn) {
 	defer s.unregisterSession(session.id)
 	defer client.Close()
 	defer close(session.done)
+	// 关键清理：必须置 closed 并关闭 UDP 监听，否则
+	//   1) 所有 pump goroutine 会一直卡在 udpConn.ReadFromUDP 上无法退出；
+	//   2) 每个会话泄漏一个 UDP 端口（实测 4 会话残留 4 个端口）。
+	defer func() {
+		session.closed.Store(true)
+		if session.udpConn != nil {
+			session.udpConn.Close()
+		}
+		if session.target != nil {
+			session.target.Close()
+		}
+	}()
 
 	client.(*net.TCPConn).SetNoDelay(true)
 	log.Printf("[%d] 新连接来自 %s", session.id, client.RemoteAddr())
@@ -426,20 +439,20 @@ func (s *Session) handleHandshake() bool {
 		if s.verbose {
 			log.Printf("[%d] 首帧非握手 type=%d", s.id, frame.Type)
 		}
-		mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("首帧必须是握手"))
+		s.writeFrameSimple(mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("首帧必须是握手"))
 		return false
 	}
 
 	// 解析握手
 	ver, transportPref, chunkSize, compEnabled, _, lowBW, _, gotToken, err := mcpx.ParseHandshakePayload(frame.Payload)
 	if err != nil || ver != mcpx.Version {
-		mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("协议版本不符"))
+		s.writeFrameSimple(mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("协议版本不符"))
 		return false
 	}
 
 	// 验证令牌
 	if s.token != "" && gotToken != s.token {
-		mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("鉴权令牌错误"))
+		s.writeFrameSimple(mcpx.TypeHandshakeFail, mcpx.FlagHighPriority, []byte("鉴权令牌错误"))
 		return false
 	}
 
@@ -457,29 +470,36 @@ func (s *Session) handleHandshake() bool {
 		s.heartbeat *= 2
 	}
 
-	// 选择传输层
+	// 传输层：本版本只有 TCP 真实存在（KCP/QUIC 启动时已 fail-fast）。
+	// 客户端若请求 KCP/QUIC，明确告知不可用并降级为 TCP，而不是假装协商成功。
 	transportType := mcpx.TransportTCP
-	if transportPref == mcpx.TransportKCP && (s.state.TransportMask&0x02) != 0 {
-		transportType = mcpx.TransportKCP
-	} else if transportPref == mcpx.TransportQUIC && (s.state.TransportMask&0x04) != 0 {
-		transportType = mcpx.TransportQUIC
+	if transportPref == mcpx.TransportKCP || transportPref == mcpx.TransportQUIC {
+		log.Printf("[%d] 客户端请求传输层 %d，但服务端仅支持 TCP，已降级", s.id, transportPref)
 	}
 
-	// 压缩字典 ID（占位，实际需集成 zstd）
+	// 压缩：本版本两端统一用 raw DEFLATE（非 zstd）。
+	// dictID 恒为 0 —— 表示「无字典，用流式 DEFLATE」。
+	// 旧实现回 dictID=1 假装有字典，但两端都没实现字典，反而让客户端的
+	// compressionDictId>0 判断误以为压缩可用。
 	dictID := uint16(0)
-	if s.compressEnabled && compEnabled {
-		dictID = 1 // 简化：使用固定字典 ID
-	}
+	compressionActive := s.compressEnabled && compEnabled
 
 	// 发送握手成功（包含可用传输层掩码）
-	okPayload := mcpx.HandshakeOKPayload(s.id, transportType, s.chunkSize, s.heartbeat, s.udpEnabled, dictID, s.state.TransportMask)
-	if err := mcpx.WriteFrameSimple(s.conn, mcpx.TypeHandshakeOK, mcpx.FlagHighPriority, okPayload); err != nil {
+	okFlags := byte(0)
+	if compressionActive {
+		okFlags |= 0x01 // 压缩可用
+	}
+	if s.udpEnabled {
+		okFlags |= 0x02 // UDP 可用
+	}
+	okPayload := mcpx.HandshakeOKPayload(s.id, transportType, s.chunkSize, s.heartbeat, okFlags, dictID, s.state.TransportMask)
+	if err := s.writeFrameSimple(mcpx.TypeHandshakeOK, mcpx.FlagHighPriority, okPayload); err != nil {
 		return false
 	}
 
 	if s.verbose {
 		log.Printf("[%d] 握手成功：传输层=%d, 分片=%d, 心跳=%ds, 压缩=%v, UDP=%v, 字典=%d, 可用传输层=0x%02x",
-			s.id, transportType, s.chunkSize, s.heartbeat, dictID > 0, s.udpEnabled, dictID, s.state.TransportMask)
+			s.id, transportType, s.chunkSize, s.heartbeat, compressionActive, s.udpEnabled, dictID, s.state.TransportMask)
 	}
 
 	return true
@@ -496,7 +516,7 @@ func (s *Session) handleOpen() bool {
 
 	host, port, err := mcpx.ParseOpenPayload(frame.Payload)
 	if err != nil {
-		mcpx.WriteFrameSimple(s.conn, mcpx.TypeOpenFail, mcpx.FlagHighPriority, []byte("OPEN 帧非法"))
+		s.writeFrameSimple(mcpx.TypeOpenFail, mcpx.FlagHighPriority, []byte("OPEN 帧非法"))
 		return false
 	}
 
@@ -505,7 +525,7 @@ func (s *Session) handleOpen() bool {
 	target, err := dialer.Dial("tcp", net.JoinHostPort(host, fmt.Sprint(port)))
 	if err != nil {
 		msg := fmt.Sprintf("无法连接目标 %s:%d -> %v", host, port, err)
-		mcpx.WriteFrameSimple(s.conn, mcpx.TypeOpenFail, mcpx.FlagHighPriority, []byte(msg))
+		s.writeFrameSimple(mcpx.TypeOpenFail, mcpx.FlagHighPriority, []byte(msg))
 		if s.verbose {
 			log.Printf("[%d] %s", s.id, msg)
 		}
@@ -514,7 +534,7 @@ func (s *Session) handleOpen() bool {
 	target.(*net.TCPConn).SetNoDelay(true)
 	s.target = target
 
-	if err := mcpx.WriteFrameSimple(s.conn, mcpx.TypeOpenOK, mcpx.FlagHighPriority, nil); err != nil {
+	if err := s.writeFrameSimple(mcpx.TypeOpenOK, mcpx.FlagHighPriority, nil); err != nil {
 		target.Close()
 		return false
 	}
@@ -544,7 +564,7 @@ func (s *Session) startUDPListener() {
 
 	// 通知客户端 UDP 端口
 	bindOK := mcpx.UDPBindOKPayload(uint16(s.udpPort))
-	mcpx.WriteFrameSimple(s.conn, mcpx.TypeUDPBindOK, mcpx.FlagHighPriority, bindOK)
+	s.writeFrameSimple(mcpx.TypeUDPBindOK, mcpx.FlagHighPriority, bindOK)
 
 	if s.verbose {
 		log.Printf("[%d] UDP 监听启动端口 %d", s.id, s.udpPort)
@@ -569,7 +589,7 @@ func (s *Session) startUDPListener() {
 			// 封装 UDP_DATA 发送给客户端
 			udpPayload := mcpx.UDPDataPayload(srcAddr.IP.String(), srcAddr.Port, data)
 			flags := mcpx.FlagUDPFrame | mcpx.FlagHighPriority
-			mcpx.WriteFrame(s.conn, mcpx.TypeUDPData, flags, s.nextSendSeq(), udpPayload)
+			s.writeFrame(mcpx.TypeUDPData, flags, s.nextSendSeq(), udpPayload)
 			atomic.AddInt64(&s.totalUpBytes, int64(n))
 		}
 	}
@@ -614,12 +634,14 @@ func (s *Session) pumpClientToTarget() {
 				}
 			}
 
-			// 差分解码
+			// 差分帧已废弃：两端都不再产生 DELTA 帧。
+			// 收到该标志说明对端版本不匹配，直接跳过该帧而不是用错误基准解码，
+			// 以免把乱码数据写进目标服务器造成更隐蔽的损坏。
 			if frame.HasFlag(mcpx.FlagDeltaEncoded) {
-				payload = s.deltaDecode(payload)
-				if payload == nil {
-					continue
+				if s.verbose {
+					log.Printf("[%d] 收到已废弃的差分编码帧，丢弃", s.id)
 				}
+				continue
 			}
 
 			// 序列号检查
@@ -652,9 +674,14 @@ func (s *Session) pumpClientToTarget() {
 				s.state.UpdateTransportRTT(transportType, uint32(rtt))
 			}
 
-			pathScore := s.state.GetPrimaryTransport().Score
+			// GetPrimaryTransport 在 TCP 传输层尚未注册时会返回 nil，
+			// 直接 .Score 会 panic（PING 可能在 handleSession 注册完成前到达）。
+			var pathScore uint32
+			if primary := s.state.GetPrimaryTransport(); primary != nil {
+				pathScore = primary.Score
+			}
 			pongPayload := mcpx.PongPayload(serverTime, clientTime, rtt, 0, transportType, pathScore)
-			mcpx.WriteFrameSimple(s.conn, mcpx.TypePong, mcpx.FlagHighPriority, pongPayload)
+			s.writeFrameSimple(mcpx.TypePong, mcpx.FlagHighPriority, pongPayload)
 
 		case mcpx.TypeUDPData:
 			// 客户端发来的 UDP 数据，转发到真实目标
@@ -670,7 +697,7 @@ func (s *Session) pumpClientToTarget() {
 		case mcpx.TypeUDPBind:
 			// 客户端请求 UDP 绑定（已在 handleOpen 中处理，这里响应）
 			bindOK := mcpx.UDPBindOKPayload(uint16(s.udpPort))
-			mcpx.WriteFrameSimple(s.conn, mcpx.TypeUDPBindOK, mcpx.FlagHighPriority, bindOK)
+			s.writeFrameSimple(mcpx.TypeUDPBindOK, mcpx.FlagHighPriority, bindOK)
 
 		case mcpx.TypeTransportProbe:
 			// 传输层探测响应
@@ -681,7 +708,7 @@ func (s *Session) pumpClientToTarget() {
 
 			// 回复探测结果
 			probeResp := mcpx.TransportProbePayload(probeID, probeTransport, now)
-			mcpx.WriteFrame(s.conn, mcpx.TypeTransportProbe, mcpx.FlagHighPriority, 0, probeResp)
+			s.writeFrame(mcpx.TypeTransportProbe, mcpx.FlagHighPriority, 0, probeResp)
 
 		case mcpx.TypePathQuality:
 			// 接收客户端上报的路径质量
@@ -723,14 +750,13 @@ func (s *Session) pumpTargetToClient() {
 				}
 			}
 
-			// 决定是否差分编码（默认开启）
-			if s.deltaEnabled && s.lastSent != nil && len(s.lastSent) > 0 {
-				delta := s.deltaEncode(piece)
-				if len(delta) < len(finalPayload) {
-					finalPayload = delta
-					flags = (flags &^ mcpx.FlagCompressed) | mcpx.FlagDeltaEncoded
-				}
-			}
+			// 差分编码：已彻底移除。
+			// 原实现有两个致命问题，无论怎么调参都不可能正确：
+			//   1) delta 恒为 minLen+1 字节，当 minLen==len(piece) 时永远不小于原长，
+			//      而 minLen 的取值范围又让「更短」在数学上不可能成立 → 启用条件恒假；
+			//   2) 解码端依赖 s.lastRecv，但本文件从不更新 s.lastRecv，
+			//      一旦真的启用，解码会拿空/旧基准 XOR，产出乱码数据。
+			// 因此这里保留 lastSent 赋值（供可能的调试统计），但不再产出 DELTA 帧。
 			s.lastSent = piece
 
 			// 大包分片标记
@@ -741,28 +767,17 @@ func (s *Session) pumpTargetToClient() {
 				flags |= mcpx.FlagFragmented
 			}
 
-			// 使用主传输层发送
-			primaryTransport := s.state.GetPrimaryTransport()
-			if primaryTransport != nil && primaryTransport.Conn != nil {
-				if conn, ok := primaryTransport.Conn.(net.Conn); ok {
-					if err := mcpx.WriteFrame(conn, mcpx.TypeData, flags, seq, finalPayload); err != nil {
-						if s.verbose {
-							log.Printf("[%d] 目标->客户端 写入失败: %v", s.id, err)
-						}
-						return
-					}
-					atomic.AddInt64(&s.totalUpBytes, int64(len(finalPayload)))
+			// 统一走 s.writeFrame 串行化发送。
+			// 不能因为「主传输层」是别的 conn 就绕过写锁：目前只有 TCP 传输层
+			// 真正注册（KCP/QUIC 是空存根），primaryTransport.Conn 恒等于 s.conn，
+			// 绕过它只会让两条 goroutine 并发写同一 conn 而破坏帧边界。
+			if err := s.writeFrame(mcpx.TypeData, flags, seq, finalPayload); err != nil {
+				if s.verbose {
+					log.Printf("[%d] 目标->客户端 写入失败: %v", s.id, err)
 				}
-			} else {
-				// 回退到主 TCP 连接
-				if err := mcpx.WriteFrame(s.conn, mcpx.TypeData, flags, seq, finalPayload); err != nil {
-					if s.verbose {
-						log.Printf("[%d] 目标->客户端 写入失败: %v", s.id, err)
-					}
-					return
-				}
-				atomic.AddInt64(&s.totalUpBytes, int64(len(finalPayload)))
+				return
 			}
+			atomic.AddInt64(&s.totalUpBytes, int64(len(finalPayload)))
 		}
 		if err != nil {
 			if !s.closed.Load() && s.verbose {
@@ -773,6 +788,9 @@ func (s *Session) pumpTargetToClient() {
 	}
 }
 
+// compress 压缩：raw DEFLATE（flate.NewWriter 就是 raw，无 zlib 头）。
+// 注意 Java 端必须用 Deflater(level, nowrap=true) 才与之兼容；
+// 若 Java 用默认 Deflater 会产生 zlib 头（0x78 0x9C），两端无法互通。
 func (s *Session) compress(data []byte) []byte {
 	buf := new(bytes.Buffer)
 	w, err := flate.NewWriter(buf, flate.BestCompression)
@@ -785,124 +803,47 @@ func (s *Session) compress(data []byte) []byte {
 	return buf.Bytes()
 }
 
+// decompress 解压：必须用 io.ReadAll 读完整流。
+// 旧实现只调用一次 r.Read(out)，而 Reader.Read 不保证一次读完
+// （返回 n < 总长度是常态），会导致 payload 被静默截断 → 数据损坏且难排查。
 func (s *Session) decompress(data []byte) []byte {
 	r := flate.NewReader(bytes.NewReader(data))
-	out := make([]byte, mcpx.MaxPayload)
-	n, _ := r.Read(out)
-	r.Close()
-	return out[:n]
-}
-
-func (s *Session) deltaEncode(current []byte) []byte {
-	if s.lastSent == nil || len(s.lastSent) == 0 {
-		return current
+	defer r.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		if s.verbose {
+			log.Printf("[%d] 解压失败: %v", s.id, err)
+		}
+		return nil
 	}
-	lenCur := len(current)
-	lenPrev := len(s.lastSent)
-	minLen := lenCur
-	if lenPrev < minLen {
-		minLen = lenPrev
+	if len(out) > mcpx.MaxPayload {
+		if s.verbose {
+			log.Printf("[%d] 解压输出 %d 字节超过上限，丢弃", s.id, len(out))
+		}
+		return nil
 	}
-	delta := make([]byte, minLen+1)
-	delta[0] = byte(minLen)
-	for i := 0; i < minLen; i++ {
-		delta[i+1] = current[i] ^ s.lastSent[i]
-	}
-	if lenCur > minLen {
-		delta = append(delta, current[minLen:]...)
-	}
-	return delta
-}
-
-func (s *Session) deltaDecode(delta []byte) []byte {
-	if len(delta) == 0 || s.lastRecv == nil || len(s.lastRecv) == 0 {
-		return delta
-	}
-	minLen := int(delta[0])
-	result := make([]byte, minLen)
-	copyLen := minLen
-	if len(s.lastRecv) < copyLen {
-		copyLen = len(s.lastRecv)
-	}
-	for i := 0; i < copyLen; i++ {
-		result[i] = delta[i+1] ^ s.lastRecv[i]
-	}
-	if minLen > copyLen && len(delta) > minLen+1 {
-		result = append(result, delta[minLen+1:]...)
-	}
-	s.lastRecv = result
-	return result
+	return out
 }
 
 // ============================================================
-// KCP/QUIC 监听器（占位，需 build tags 启用）
+// 启动横幅（如实反映实际能力，不夸大）
 // ============================================================
 
-func startKCPListener(port int, state *ServerState) net.Listener {
-	// TODO: 使用 github.com/xtaci/kcp-go
-	// //go:build kcp
-	// import "github.com/xtaci/kcp-go/v5"
-	// ln, _ := kcp.Listen(fmt.Sprintf(":%d", port))
-	// return ln
-	if state.verbose {
-		log.Printf("[main] KCP 支持未编译（需 -tags kcp）")
-	}
-	return nil
-}
-
-func startQUICListener(port int, certFile, keyFile string, state *ServerState) net.Listener {
-	// TODO: 使用 github.com/quic-go/quic-go
-	// //go:build quic
-	// import "github.com/quic-go/quic-go"
-	// var tlsConfig *tls.Config
-	// if certFile != "" && keyFile != "" {
-	//     cer, _ := tls.LoadX509KeyPair(certFile, keyFile)
-	//     tlsConfig = &tls.Config{Certificates: []tls.Certificate{cer}}
-	// } else {
-	//     // 自签名证书
-	//     tlsConfig = generateSelfSignedTLS()
-	// }
-	// ln, _ := quic.ListenAddr(fmt.Sprintf(":%d", port), tlsConfig, nil)
-	// return ln
-	if state.verbose {
-		log.Printf("[main] QUIC 支持未编译（需 -tags quic）")
-	}
-	return nil
-}
-
-// ============================================================
-// 标准库压缩池（避免频繁分配）
-// ============================================================
-
-// ============================================================
-// 启动横幅
-// ============================================================
-
-func printBanner(tcpPort int, enableKCP, enableQUIC bool, token string, compress, udp, delta, lowBW bool) {
-	kcpStatus := "关闭"
-	if enableKCP {
-		kcpStatus = fmt.Sprintf("开启 (共用端口 %d)", tcpPort)
-	}
-	quicStatus := "关闭"
-	if enableQUIC {
-		quicStatus = fmt.Sprintf("开启 (共用端口 %d)", tcpPort)
-	}
+func printBanner(tcpPort int, token string, compress, udp, lowBW bool) {
 	banner := `
 ╔══════════════════════════════════════════════════════════════════╗
 ║                    %-46s║
 ║           MC 全局网络代理中转服务端 - 单二进制零配置              ║
 ╠══════════════════════════════════════════════════════════════════╣
-║  监听端口    : %d (TCP/KCP/QUIC 共用)                            ║
-║  KCP         : %s                                              ║
-║  QUIC        : %s                                              ║
+║  监听端口    : %d (仅 TCP)                                       ║
+║  传输层      : TCP（KCP/QUIC 未实现，非空存根）                  ║
 ║  鉴权令牌    : %s...                                           ║
-║  压缩(zstd)  : %v (最大压缩率)                                   ║
+║  压缩        : %v (raw DEFLATE，非 zstd)                          ║
 ║  UDP 转发    : %v                                              ║
-║  差分编码    : %v (默认开启，XOR 差分)                           ║
 ║  低带宽模式  : %v                                              ║
 ╚══════════════════════════════════════════════════════════════════╝
 `
-	fmt.Printf(banner, "mcproxy-relay v"+version, tcpPort, kcpStatus, quicStatus, maskToken(token), compress, udp, delta, lowBW)
+	fmt.Printf(banner, "mcproxy-relay v"+version, tcpPort, maskToken(token), compress, udp, lowBW)
 }
 
 func maskToken(t string) string {

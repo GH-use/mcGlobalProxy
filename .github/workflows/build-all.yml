@@ -27,7 +27,9 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # 只取消 PR 上的旧构建；push / workflow_dispatch 上的构建可能正在发布 Release，
+  # 被新 push 取消会导致「tag 已建、产物缺失」的半成品发布。
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   MOD_JAR_GLOB: mod/build/libs/mc-global-proxy-*.jar
@@ -63,7 +65,17 @@ jobs:
       - name: Build mod
         run: |
           set -euo pipefail
-          gradle build --no-daemon --stacktrace -x runClient
+          # 版本号同源：GUI 传 inputs.version 时，强制覆盖 gradle.properties 的
+          # mod_version，保证 Tag / jar 文件名 / relay -version 三者一致。
+          # 不传时回退到 gradle.properties 里的默认值。
+          MOD_VERSION='${{ inputs.version }}'
+          if [ -n "$MOD_VERSION" ]; then
+            echo "覆盖 mod_version -> $MOD_VERSION"
+            gradle build --no-daemon --stacktrace -x runClient -Pmod_version="$MOD_VERSION"
+          else
+            echo "未指定 version，使用 gradle.properties 中的 mod_version"
+            gradle build --no-daemon --stacktrace -x runClient
+          fi
 
       - name: Locate built jar
         id: jar
@@ -145,6 +157,13 @@ jobs:
           go mod verify
           go vet ./...
           test -z "$(gofmt -l .)" || { echo "::error::gofmt found unformatted files:"; gofmt -l .; exit 1; }
+
+      - name: Test (协议互操作)
+        run: |
+          set -euo pipefail
+          # 这些测试是「两端各自自洽、合起来错位」类缺陷的唯一长期防线：
+          # 握手字节布局、帧粘包/半包、PONG/PING 字段偏移全部覆盖。
+          go test ./... -v -count=1
 
       - name: Build
         env:

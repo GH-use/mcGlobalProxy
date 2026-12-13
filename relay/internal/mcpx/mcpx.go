@@ -198,7 +198,10 @@ func WriteFrameSimple(w io.Writer, typ byte, flags byte, payload []byte) error {
 // ---------------- 握手 Payload ----------------
 
 // HandshakePayload v2 构造握手帧 payload
-// [1B ver=2][1B transportPref][4B chunkSize][1B features][2B tokenLen][token]
+// 布局（与 Java 端 RelayClientHandler.sendMcpHandshake 严格一致）：
+//
+//	[0]ver=2 [1]transportPref [2..5]chunkSize(4B)
+//	[6]features [7]reserved [8..9]tokenLen(2B) [10..]token
 func HandshakePayload(transportPref byte, chunkSize int, compressionEnabled, udpEnabled, lowBandwidth, multiPath bool, token string) []byte {
 	t := []byte(token)
 	features := byte(0)
@@ -214,47 +217,52 @@ func HandshakePayload(transportPref byte, chunkSize int, compressionEnabled, udp
 	if multiPath {
 		features |= 0x08
 	}
-	p := make([]byte, 9+len(t))
+	p := make([]byte, 10+len(t))
 	p[0] = Version
 	p[1] = transportPref
 	binary.BigEndian.PutUint32(p[2:6], uint32(chunkSize))
 	p[6] = features
 	p[7] = 0 // reserved
-	binary.BigEndian.PutUint16(p[7:9], uint16(len(t)))
-	copy(p[9:], t)
+	binary.BigEndian.PutUint16(p[8:10], uint16(len(t)))
+	copy(p[10:], t)
 	return p
 }
 
 // ParseHandshakePayload 解析握手帧 payload
+// 注意：旧实现里 features 读的是 payload[7]（reserved 位），tokenLen 读的是
+// payload[7:9]（与 features 重叠），token 从 payload[9] 起——三处偏移全错，
+// 结果是任何按 Java 布局构造的握手都会解析出 token=""，必然鉴权失败。
 func ParseHandshakePayload(payload []byte) (ver byte, transportPref byte, chunkSize int, compressionEnabled, udpEnabled, lowBandwidth, multiPath bool, token string, err error) {
-	if len(payload) < 9 {
+	if len(payload) < 10 {
 		err = errors.New("mcpx: 握手帧过短")
 		return
 	}
 	ver = payload[0]
 	transportPref = payload[1]
 	chunkSize = int(binary.BigEndian.Uint32(payload[2:6]))
-	features := payload[7]
+	features := payload[6]
 	compressionEnabled = (features & 0x01) != 0
 	udpEnabled = (features & 0x02) != 0
 	lowBandwidth = (features & 0x04) != 0
 	multiPath = (features & 0x08) != 0
-	tokenLen := int(binary.BigEndian.Uint16(payload[7:9]))
-	if len(payload) < 9+tokenLen {
+	tokenLen := int(binary.BigEndian.Uint16(payload[8:10]))
+	if len(payload) < 10+tokenLen {
 		err = errors.New("mcpx: 握手令牌不完整")
 		return
 	}
-	token = string(payload[9 : 9+tokenLen])
+	token = string(payload[10 : 10+tokenLen])
 	return
 }
 
 // HandshakeOKPayload 构造握手成功响应
-// [8B sessionId][1B transportType][4B chunkSize][4B heartbeat][1B flags][2B dictId][1B transportMask]
-func HandshakeOKPayload(sessionID uint64, transportType byte, chunkSize, heartbeat int, udpSupported bool, dictID uint16, transportMask byte) []byte {
-	flags := byte(0x01) // 压缩支持
-	if udpSupported {
-		flags |= 0x02
-	}
+//
+// 布局（与 Java 端 RelayClientHandler.handleHandshakeOk 严格一致）：
+//
+//	[0..7]sessionId(8B) [8]transportType [9..12]chunkSize(4B)
+//	[13..16]heartbeat(4B) [17]flags [18..19]dictId(2B) [20]transportMask
+//
+// flags: bit0=压缩可用, bit1=UDP 可用
+func HandshakeOKPayload(sessionID uint64, transportType byte, chunkSize, heartbeat int, flags byte, dictID uint16, transportMask byte) []byte {
 	p := make([]byte, 21)
 	binary.BigEndian.PutUint64(p[0:8], sessionID)
 	p[8] = transportType
@@ -267,7 +275,7 @@ func HandshakeOKPayload(sessionID uint64, transportType byte, chunkSize, heartbe
 }
 
 // ParseHandshakeOKPayload 解析握手成功响应
-func ParseHandshakeOKPayload(payload []byte) (sessionID uint64, transportType byte, chunkSize, heartbeat int, udpSupported bool, dictID uint16, transportMask byte, err error) {
+func ParseHandshakeOKPayload(payload []byte) (sessionID uint64, transportType byte, chunkSize, heartbeat int, compressionEnabled, udpSupported bool, dictID uint16, transportMask byte, err error) {
 	if len(payload) < 21 {
 		err = errors.New("mcpx: 握手成功帧过短")
 		return
@@ -277,6 +285,7 @@ func ParseHandshakeOKPayload(payload []byte) (sessionID uint64, transportType by
 	chunkSize = int(binary.BigEndian.Uint32(payload[9:13]))
 	heartbeat = int(binary.BigEndian.Uint32(payload[13:17]))
 	flags := payload[17]
+	compressionEnabled = (flags & 0x01) != 0
 	udpSupported = (flags & 0x02) != 0
 	dictID = binary.BigEndian.Uint16(payload[18:20])
 	transportMask = payload[20]

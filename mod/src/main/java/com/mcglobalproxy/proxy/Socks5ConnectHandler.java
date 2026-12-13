@@ -58,8 +58,8 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
     /** 中转服务器地址（MCPX 监听端口，如 relay.example.com:25580） */
     private final InetSocketAddress relayAddress;
 
-    /** 真实 MC 服务器地址（仅用于日志显示，实际通过 MCPX OPEN 传递） */
-    private final InetSocketAddress target;
+    /** 真实 MC 服务器地址（connect() 时从 remoteAddress 回填，通过 MCPX OPEN 传递） */
+    private volatile InetSocketAddress target;
 
     private final ProxyConfig config;
 
@@ -68,16 +68,14 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
     /** 响应累积缓冲：TCP 分片到达时不丢失半包数据 */
     private ByteBuf pending;
 
-    public Socks5ConnectHandler(InetSocketAddress proxyAddress, InetSocketAddress target, ProxyConfig config) {
+    public Socks5ConnectHandler(InetSocketAddress proxyAddress, ProxyConfig config) {
         this.proxyAddress = proxyAddress;
-        this.target = target;
         this.config = config;
-        // 中转服务器地址：从配置中读取，或默认为 proxyAddress（兼容旧配置）
-        // 实际部署中，proxyAddress 通常是 127.0.0.1:7890 (v2rayN SOCKS5 入站)
-        // relayAddress 应该是中转服务器的公网 IP:25580
-        // 这里我们让用户在配置文件中单独指定，或者假设通过 v2rayN 的路由规则转发
-        // 简化：CONNECT 目标就是 proxyAddress（让 v2rayN 路由决定去向）
-        this.relayAddress = proxyAddress;
+        // target 不在此处传入：本 handler 通过 pipeline 安装时尚未发生 connect，
+        // 拿不到真实目标。真实目标由 connect(remoteAddress) 回填。
+        // CONNECT 目标必须是「中转服务器」，绝不是 SOCKS5 代理自身。
+        // 若把 CONNECT 指向 proxyAddress，会导致 v2rayN 回连到它自己，形成自环。
+        this.relayAddress = new InetSocketAddress(config.relayHost, config.relayPort);
     }
 
     // ================= 连接拦截 =================
@@ -85,8 +83,16 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
     @Override
     public void connect(ChannelHandlerContext ctx, SocketAddress remoteAddress,
                         SocketAddress localAddress, ChannelPromise promise) throws Exception {
-        // 关键步骤：把对 MC 服务器的 connect 改写为对 SOCKS5 代理的 connect。
-        // 真实目标地址暂存在字段里，握手成功后通过 MCPX OPEN 帧传给中转服务器。
+        // remoteAddress 是 MC 真正想连接的服务器（如 mc.hypixel.net:25565）。
+        // 必须在这里回填：Mixin 注入点无法可靠地把 target 传到这里
+        // （ChannelInitializer.initChannel 在 event loop 线程执行，ThreadLocal 跨线程失效）。
+        if (remoteAddress instanceof InetSocketAddress isa && isa.getAddress() != null) {
+            this.target = isa;
+            // 写入 channel 属性：隧道建立后本 handler 会被移出 pipeline，
+            // RelayClientHandler 只能从属性里取回目标地址。
+            ctx.channel().attr(TARGET_KEY).set(isa);
+        }
+        // 把对 MC 服务器的 connect 改写成对 SOCKS5 代理的 connect。
         super.connect(ctx, proxyAddress, null, promise);
     }
 
@@ -108,9 +114,10 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
             out.writeByte(METHOD_NO_AUTH);
         }
         ctx.writeAndFlush(out);
-        LOGGER.info("SOCKS5 握手开始：代理 {}:{} -> 中转服务器 -> 目标 {}:{}",
+        LOGGER.info("SOCKS5 握手开始：代理 {}:{} -> 中转服务器 {}:{} -> 目标 {}",
                 proxyAddress.getHostString(), proxyAddress.getPort(),
-                target.getHostString(), target.getPort());
+                relayAddress.getHostString(), relayAddress.getPort(),
+                target == null ? "(待 connect 回填)" : target.getHostString() + ":" + target.getPort());
         super.channelActive(ctx);
     }
 
@@ -199,15 +206,16 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
                 // 期望：VER(1) REP(1) RSV(1) ATYP(1) 变长地址 BND.PORT(2)
                 if (pending.readableBytes() < 4) return 0;
                 int headIndex = pending.readerIndex();
-                pending.skipBytes(3); // VER / REP / RSV 之后再细读 REP
                 byte rep = pending.getByte(headIndex + 1);
-                byte atyp = pending.readByte();
+                byte atyp = pending.getByte(headIndex + 3);
 
+                // 先算「这个回复总共多长」，确认收齐后再推进 readerIndex，
+                // 否则半包时会读到错位的数据。
                 int addrLen;
                 switch (atyp) {
                     case ATYP_IPV4 -> addrLen = 4;
                     case ATYP_IPV6 -> addrLen = 16;
-                    case ATYP_DOMAIN -> addrLen = 1 + (pending.readByte() & 0xFF); // 1B长度+域名
+                    case ATYP_DOMAIN -> addrLen = 1 + (pending.getByte(headIndex + 4) & 0xFF);
                     default -> {
                         LOGGER.error("SOCKS5 回复了未知地址类型: {}", atyp);
                         cleanup(ctx);
@@ -215,11 +223,10 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
                         return 0;
                     }
                 }
-                int need = 4 + addrLen + 2; // 已读头 + 地址 + 端口
-                if (pending.readableBytes() + (pending.readerIndex() - headIndex) < need) return 0;
+                int need = 4 + addrLen + 2; // 头 + 地址 + 端口
+                if (pending.readableBytes() < need) return 0; // 数据未收齐，等下一批
 
-                pending.skipBytes(addrLen);  // 跳过绑定的服务器地址（客户端不关心）
-                pending.readShort();         // 跳过绑定端口
+                pending.skipBytes(need);
                 pending.discardReadBytes();
 
                 if (rep != 0x00) {
@@ -231,8 +238,8 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
 
                 // 隧道已建立：移除自身，后续字节完全透明直传
                 stage = Stage.DONE;
-                LOGGER.info("SOCKS5 隧道建立成功，MCPX 协议将在隧道内传输至 {}:{}",
-                        target.getHostString(), target.getPort());
+                LOGGER.info("SOCKS5 隧道建立成功，MCPX 协议将在隧道内传输至 {}",
+                        target == null ? "(目标未知)" : target.getHostString() + ":" + target.getPort());
                 // 通知上层处理器（RelayClientHandler）SOCKS5 隧道已就绪，可发起 MCPX 握手
                 ctx.fireChannelRead(Socks5TunnelReady.INSTANCE);
                 ctx.pipeline().remove(this);
@@ -243,28 +250,27 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
         }
     }
 
-    /** 发送 CONNECT 请求：连接中转服务器的 MCPX 端口（25580） */
+    /** 发送 CONNECT 请求：连接中转服务器的 MCPX 端口（默认 25580） */
     private void sendConnectRequest(ChannelHandlerContext ctx) {
-        // CONNECT 目标为中转服务器地址（通过 v2rayN 路由转发到公网中转服务器）
-        // 这里使用 relayAddress（通常就是 proxyAddress，由 v2rayN 路由决定最终去向）
         ByteBuf out = Unpooled.buffer();
         out.writeByte(VER);
         out.writeByte(CMD_CONNECT);
         out.writeByte(0x00); // RSV 保留位
 
         InetAddress addr = relayAddress.getAddress();
-        if (addr instanceof Inet4Address) {
-            out.writeByte(ATYP_IPV4);
-            out.writeBytes(addr.getAddress()); // 4 字节
-        } else if (addr.getAddress().length == 16) {
-            out.writeByte(ATYP_IPV6);
-            out.writeBytes(addr.getAddress()); // 16 字节
-        } else {
-            // 域名模式
+        // 未解析（域名形式）时 getAddress() 返回 null，必须降级为 ATYP_DOMAIN，
+        // 否则下面的 addr.getAddress() 会抛 NPE。
+        if (addr == null) {
             byte[] host = relayAddress.getHostString().getBytes(StandardCharsets.UTF_8);
             out.writeByte(ATYP_DOMAIN);
             out.writeByte(host.length);
             out.writeBytes(host);
+        } else if (addr instanceof Inet4Address) {
+            out.writeByte(ATYP_IPV4);
+            out.writeBytes(addr.getAddress()); // 4 字节
+        } else {
+            out.writeByte(ATYP_IPV6);
+            out.writeBytes(addr.getAddress()); // 16 字节
         }
         out.writeShort(relayAddress.getPort());
         ctx.writeAndFlush(out);
@@ -284,4 +290,20 @@ public class Socks5ConnectHandler extends ChannelDuplexHandler {
             pending = null;
         }
     }
+
+    /**
+     * 从 pipeline 中取回 SOCKS5 handler 已回填的真实目标地址。
+     *
+     * 为什么需要这个静态方法：Socks5ConnectHandler 在隧道建立后会把自己从
+     * pipeline 移除，此时 RelayClientHandler 无法再通过 pipeline.get() 找到它。
+     * 所以目标地址必须在移除前被「接住」——这里用 pipeline 的 channel 属性
+     * 做中转，由 Socks5ConnectHandler 在 connect() 时写入。
+     */
+    public static InetSocketAddress currentTarget(io.netty.channel.ChannelPipeline pipeline) {
+        return pipeline.channel().attr(TARGET_KEY).get();
+    }
+
+    /** channel 属性：真实目标地址（跨 handler 传递用） */
+    public static final io.netty.util.AttributeKey<InetSocketAddress> TARGET_KEY =
+            io.netty.util.AttributeKey.valueOf("mcproxy_target");
 }

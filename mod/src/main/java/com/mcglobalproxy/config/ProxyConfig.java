@@ -47,6 +47,16 @@ public class ProxyConfig {
     public String socksPassword = "";
 
     /**
+     * 中转服务器地址（MCPX 监听端，SOCKS5 CONNECT 的真正目标）。
+     * 注意：这是「SOCKS5 握手成功后要连的地址」，不是 SOCKS5 代理本身。
+     * 旧版本误把 CONNECT 目标写成 SOCKS5 代理自身，导致数据被回环到自己，已修正。
+     */
+    public String relayHost = "127.0.0.1";
+
+    /** 中转服务器端口（mcproxy-relay 的 -p，默认 25580） */
+    public int relayPort = 25580;
+
+    /**
      * 中继鉴权令牌：必须与中转服务端启动参数 -t 一致
      * 握手时携带，错误即拒绝连接
      */
@@ -159,6 +169,10 @@ public class ProxyConfig {
         chunkSizeBytes = Math.max(1024, Math.min(1024 * 1024, chunkSizeBytes));
         heartbeatIntervalSeconds = Math.max(5, heartbeatIntervalSeconds);
         socksPort = Math.max(1, Math.min(65535, socksPort));
+        relayPort = Math.max(1, Math.min(65535, relayPort));
+        if (relayHost == null || relayHost.isBlank()) {
+            relayHost = "127.0.0.1";
+        }
         transportPreference = Math.max(0, Math.min(2, transportPreference));
         if (relayAuthToken == null) {
             relayAuthToken = "";

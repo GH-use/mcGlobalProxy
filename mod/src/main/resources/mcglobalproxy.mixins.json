@@ -9,7 +9,6 @@
     },
     "mixins": [],
     "client": [
-        "ConnectionMixin",
-        "MultiplayerScreenMixin"
+        "ConnectionMixin"
     ]
 }

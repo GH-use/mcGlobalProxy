@@ -6,15 +6,17 @@ package com.mcglobalproxy.mixin;
 // 注入目标：net.minecraft.network.Connection（Forge 1.20.1，Mojang 官方映射）
 //
 // 三个注入点，覆盖全部网络流量：
-//   1. connect(InetSocketAddress, boolean, Connection)  [静态方法]
-//      —— MC 客户端连接真实服务器的唯一 TCP 入口。
-//         在 HEAD 处（连接尚未发起）把代理处理器装入 pipeline，
-//         实现「全局代理」：所有对外连接一律改道。
-//         单人游戏/局域网走 connectLocal，不经过本方法，绝不误代理。
+//   1. configureSerialization(ChannelPipeline, PacketFlow)  [静态方法]
+//      —— 由 Bootstrap 的 ChannelInitializer.initChannel 调用，此时
+//         pipeline 与 channel 都已经创建，且 TCP connect 还没有发起。
+//         这是唯一能「干净地改 pipeline」的时机。
+//         注意：不要注入 connect() HEAD —— 那里 connection.channel 必为 null
+//         （channel 正是 connect 内部由 initChannel 赋值的），代理永远不会安装。
 //
 //   2. sendPacket(Packet, PacketSendListener)
 //      —— 所有出站包的最终汇聚点（send/sendImmediate/排队冲刷
 //         全部经由这里写入 channel）。HEAD 处捕获，100% 无遗漏。
+//        1.20.1 中该方法就是 2 参数；3 参数 boolean flush 重载是 1.20.2 才引入的。
 //
 //   3. channelRead0(ChannelHandlerContext, Packet)
 //      —— 所有入站包解码完成后的唯一入口（含 bundle 包）。
@@ -23,47 +25,48 @@ package com.mcglobalproxy.mixin;
 
 import com.mcglobalproxy.capture.PacketCapture;
 import com.mcglobalproxy.proxy.ProxyPipelineInstaller;
-import io.netty.channel.Channel;
-import io.netty.channel.ChannelFuture;
 import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPipeline;
 import net.minecraft.network.Connection;
 import net.minecraft.network.PacketSendListener;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
-
-import java.net.InetSocketAddress;
 
 @Mixin(Connection.class)
 public abstract class ConnectionMixin {
 
     // ============================================================
-    // 注入点 1：连接发起前安装代理
+    // 注入点 1：pipeline 装配阶段安装代理
     // 方法签名（Mojang 官方映射 1.20.1）：
-    //   public static ChannelFuture connect(InetSocketAddress, boolean, Connection)
-    // 在 HEAD 处 channel 尚未 connect，pipeline 可以自由修改。
+    //   public static void configureSerialization(ChannelPipeline, PacketFlow)
+    //
+    // 选择这个时机的理由：
+    //   - 它在 Bootstrap.handler(ChannelInitializer) 的 initChannel 里被调用；
+    //   - 此时 pipeline 已存在、channel 已绑定、connect 尚未发起；
+    //   - 只有 CLIENTBOUND（客户端收包方向）才需要安装代理，服务端方向跳过。
+    //
+    // 为什么不用 ThreadLocal 传 target：
+    //   initChannel 由 Netty 在 event loop 线程执行，而 connect() 在调用方线程执行，
+    //   ThreadLocal 跨线程读到的必然是 null，方案会静默失效。
+    //   真实目标地址由 Socks5ConnectHandler.connect(remoteAddress) 直接拿到，无需传递。
     // ============================================================
     @Inject(
-            method = "connect(Ljava/net/InetSocketAddress;ZLnet/minecraft/network/Connection;)Lio/netty/channel/ChannelFuture;",
-            at = @At("HEAD")
+            method = "configureSerialization(Lio/netty/channel/ChannelPipeline;Lnet/minecraft/network/protocol/PacketFlow;)V",
+            at = @At("RETURN")
     )
-    private static void mcproxy$beforeConnect(InetSocketAddress address, boolean useEpoll,
-                                               Connection connection,
-                                               CallbackInfoReturnable<ChannelFuture> cir) {
+    private static void mcproxy$onConfigureSerialization(ChannelPipeline pipeline, PacketFlow flow, CallbackInfo ci) {
+        if (flow != PacketFlow.CLIENTBOUND) {
+            return; // 只处理客户端连接
+        }
         try {
-            // 通过反射获取私有的 channel 字段
-            java.lang.reflect.Field channelField = net.minecraft.network.Connection.class.getDeclaredField("channel");
-            channelField.setAccessible(true);
-            Channel channel = (Channel) channelField.get(connection);
-            if (channel != null) {
-                ProxyPipelineInstaller.install(channel, address);
-            }
-        } catch (Exception e) {
+            ProxyPipelineInstaller.install(pipeline);
+        } catch (Throwable t) {
             // 代理安装失败绝不崩溃游戏：降级为直连并记录错误
-            System.err.println("[MC 全局代理] 代理安装失败，本次连接将直连：" + e);
+            System.err.println("[MC 全局代理] 代理安装失败，本次连接将直连：" + t);
         }
     }
 

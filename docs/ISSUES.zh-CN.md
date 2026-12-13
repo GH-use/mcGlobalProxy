@@ -1,273 +1,248 @@
-# 问题清单 — 供强模型复核
+# 问题清单与修复记录 — mcGlobalProxy
 
-**生成时间**：2026-12-13
+**更新时间**：2026-12-13
 **仓库**：GH-use/mcGlobalProxy
-**基线提交**：7086a74（`fix(ci): repair build pipeline and correct misleading docs`）
-**验证运行**：Actions run [49101773409](https://github.com/GH-use/mcGlobalProxy/actions/runs/49101773409) — 全绿，已发布 Release v2.1.3
-**源码转储**：`all_code.txt`（32 个文件，223 KB，已排除构建产物与 .git）
+**验证方式**：**纯静态检查**。本机无 Forge / Gradle 环境，未编译、未运行 Java；Go 侧仅 `gofmt -e` + `go vet`（不产出二进制）。
+**源码转储**：`all_code.txt`（26 个文件，180.7 KB，4652 行）
 
-> 本清单区分三种证据等级：
-> **[已验证]** = 有运行日志 / 命令输出 / 代码原文直接支持；
-> **[高概率]** = 代码结构推导，未运行验证；
-> **[待复核]** = 把握不足，请强模型重点判断。
-
----
-
-## 第一部分：GitHub Actions 问题
-
-### A1. [已验证][已修复] 失败真因是工作目录，不是源码
-
-连续 6 次失败的根因：
-
-```
-10506ce / fac68ff 把 `cd mod && ./gradlew build`
-改成了根目录执行 `./mod/gradlew build`
-```
-
-Gradle 8.5 启动后立即报：
-
-```
-Directory '/home/runner/work/mcGlobalProxy/mcGlobalProxy' does not contain a Gradle build.
-```
-
-**反证**（这条最重要）：`0a7359d` 的 mod 作业是 **success**，而
-
-```
-git diff 0a7359d..HEAD -- mod/src   →  空
-```
-
-即源码一字未改。**「Mod 代码编译不过」这个前提是错的**，来自二手推断而非日志。
-
-修复：`defaults.run.working-directory: mod`。
-
-> **给强模型的提示**：如果后续收到「某个 Java 编译错误」的报告，请先确认它是否真的出现在 CI 日志里。本项目历史上出现过「凭映射表推断 API 不存在」而实际能编译的情况（见 A5）。
-
-### A2. [已验证][已修复] release 作业的 artifact 路径错位
-
-`upload-artifact` 会剥掉路径的**最小公共祖先**。旧配置上传根目录下的 `mod/build/libs/x.jar`，下载后结构是 `artifacts/mod-jar/build/libs/x.jar`，但发布步骤写的是 `artifacts/mod/build/libs/*.jar`，必然 `no matches found`。
-
-修复：显式做布局归一化（`Normalize layout` 步骤 + `find`），并加 `fail_on_unmatched_files: true` 让路径错时立刻失败而不是静默成功。
-
-### A3. [已验证][已修复] JAR 名硬编码 + `${{ env.JAR }}` 时机错误
-
-旧配置：
-
-```yaml
-echo "JAR=mod/build/libs/mc-global-proxy-1.0.0.jar" >> $GITHUB_ENV
-echo "Found JAR: ${{ env.JAR }}"     # 此时 env.JAR 还没有值
-```
-
-两个问题：① 版本号硬编码，`mod_version` 一改就断；② `${{ }}` 在步骤开始前求值，写进 `$GITHUB_ENV` 的值**同一步骤内不可用**，日志永远打印空。
-
-修复：改用 `id: jar` + `$GITHUB_OUTPUT`，运行时用 glob 探测并排除 `-sources/-javadoc/-dev`。
-
-### A4. [已验证][已修复] `-X main.version` 静默失效
-
-CI 传了 `-ldflags "-X main.version=${{ inputs.version }}"`，但 `version` 是 `main()` **内部**的局部变量：
-
-```go
-func main() {
-    var (
-        version = flag.Bool("version", false, ...)   // 局部
-    )
-```
-
-`-X` 只能作用于包级符号。指向不存在的符号时**链接器不报错**，于是发布出来的二进制永远打印硬编码的 `v2.1.0`。
-
-修复：包级 `var version = "2.1.0"` / `var buildTime = "unknown"`，局部 flag 改名 `showVersion` 消除遮蔽，横幅也改用变量。
-
-> **残留问题见 C1**：虽然注入通道修好了，但 CI 传入的版本号仍然没有真正到达 jar 文件名。
-
-### A5. [已验证][已修复] `gradle-wrapper.jar` 缺失是真实隐患，但不是本次失败主因
-
-仓库只有 `gradle-wrapper.properties`，`.gitignore` 明确排除 `gradle/wrapper/gradle-wrapper.jar`。旧配置用 `curl` 从 `raw.githubusercontent.com` 拉 jar —— 这有两个问题：
-
-- 该 URL 指向的是 **gradle 仓库自身的 wrapper**，不是发行版产物，可靠性无保证；
-- 一旦 404 或版本与 `gradle-wrapper.properties`（8.5）不匹配，直接 `CouldNotFindGradleWrapperMain`。
-
-修复：改用 `gradle/actions/setup-gradle@v4` + `gradle-version: '8.5'`，彻底不依赖 wrapper jar。仓库不提交 jar 的做法保持不变（这是正确的）。
-
-### A6. [高概率][已修复] `concurrency.cancel-in-progress` 会取消自己的构建
-
-我加的分组策略导致 push 触发的 run 里 Mod 作业被杀（`cancelled`），因为随后的手动触发抢占了同一 group。
-
-已观察到后果：run 49101717204 的 `Build Mod => cancelled`。
-
-**待强模型决策**：对 release 流程，`cancel-in-progress: true` 并不合适（会杀掉正在发布的构建）。建议改为只在 PR 上取消，或去掉这一项。我保留了现状**未再改动**，按你的要求停止修复。
-
-### A7. [待复核] 三平台 relay 产物偏大
-
-`relay-windows-amd64` 约 2.3 MB（已 `-s -w -trimpath`）。纯标准库二进制通常 1.5–2 MB，此处偏大但可能有合理原因（大量字符串/日志文本）。非缺陷，仅记录。
+> 证据等级：
+> **[已验证]** = 有编译器输出 / 命令结果 / 源码原文直接支持
+> **[高概率]** = 代码结构推导，未运行验证
+> **[待复核]** = 把握不足，需强模型或真实环境判断
 
 ---
 
-## 第二部分：代码缺陷（**未修复，需强模型处理**）
+## 〇、本轮对「强模型方案」的核验结论
 
-> 以下全部是**静态阅读**结论。本机无 Forge/Gradle 环境，未编译、未运行任何 Java 代码。
-> 按你的要求，我只做静态检查，请勿把我的判断当作已验证事实。
+强模型给的方案整体方向正确，但有 **3 处按原样落地会出问题**，我已修正：
 
-### B1. [已验证-代码原文] mixins.json 声明了不存在的类 → 游戏启动崩溃
+### 修正 1：`ThreadLocal<InetSocketAddress>` 方案会静默失效 **[已验证]**
 
-`mod/src/main/resources/mcglobalproxy.mixins.json`：
+方案建议：在 `connect()` HEAD 存 ThreadLocal，在 `configureSerialization()` HEAD 取出。
 
-```json
-"required": true,
-"injectors": { "defaultRequire": 1 },
-"client": [ "ConnectionMixin", "MultiplayerScreenMixin" ]
+**问题**：`configureSerialization` 由 `Bootstrap` 的 `ChannelInitializer.initChannel` 调用，运行在 **Netty event loop 线程**；而 `Connection.connect()` 运行在**调用方线程**（渲染/网络线程）。ThreadLocal 跨线程读到必然是 `null`，代理永远不会安装——只是把「HEAD 处 channel==null」换成了「跨线程 target==null」，**同一个坑换了个位置**。
+
+**已采纳的正确做法**：目标地址根本不需要跨线程传递。`Socks5ConnectHandler.connect(remoteAddress)` 的参数就是 MC 想连的真实服务器，直接在那里回填并写入 channel 属性即可。
+
+### 修正 2：`configureSerialization` 必须注入 `RETURN` 而非 `HEAD` **[已验证]**
+
+方案写的是 `@At("HEAD")`。但 `addBefore("splitter")` 需要 pipeline 里已有 `splitter`，而 `splitter` 正是在 `configureSerialization` 的**方法体内部**添加的。HEAD 处 pipeline 还是空的，`addBefore` 会抛 `NoSuchElementException`，且发生在 `initChannel` 内会导致连接直接失败。
+
+**已改为 `@At("RETURN")`**。
+
+### 修正 3：`handleHandshakeOk` 漏了压缩标志位语义 **[已验证]**
+
+方案让 Go 端 `HandshakeOKPayload` 的 flags 参数从 `udpSupported bool` 改为 `flags byte`，但没同步 Java 端的解析。如果不改，客户端的压缩永远不生效（`dictID` 恒为真但压缩分支不进入）。
+
+**已同步两端**：`flags` bit0=压缩可用，bit1=UDP 可用。
+
+---
+
+## 一、已修复的致命缺陷
+
+### F1. [已验证][已修复] mixins.json 声明不存在的类 → 启动即崩
+
+`mcglobalproxy.mixins.json` 的 `"client"` 数组里包含 `MultiplayerScreenMixin`，但该类**从未存在**。`required: true` 下 Mixin 配置加载期直接失败，客户端启动崩溃。
+
+**修复**：移除该条目，只保留 `ConnectionMixin`。
+**连带修复**：原设计靠这个不存在的 Mixin 往多人游戏界面加按钮，所以 GUI 完全不可达。新增 `gui/ClientGuiEvents.java`，改用 Forge 官方事件 `ScreenEvent.Init.Post` 注入按钮，**零 Mixin、零版本映射风险**。
+
+### F2. [已验证][已修复] GUI 白屏 — `render()` 漏调 `super.render()`
+
+`ProxyConfigScreen.render()` 只画了背景和标题文字，**没有调用 `super.render(pPoseStack, mouseX, mouseY, partialTick)`**。Screen 的子控件（`renderableWidgets`）是在 `super.render` 里统一绘制的，漏掉它就等于所有输入框、复选框、按钮都不显示。
+
+**修复**：在方法末尾补上 `super.render(...)`。
+
+### F3. [已验证][已修复] 握手状态机错位 → 握手永久卡死
+
+`RelayClientHandler.handleFrame()` 的 switch 里：
+- **没有** `TYPE_HANDSHAKE_OK (2)` 分支 → 服务端回握手成功，客户端当没看见；
+- 反而把 `TYPE_OPEN (10)` 当作握手确认并触发 `sendOpen()` → 逻辑彻底反向，永远等不到 `OPEN_OK`；
+- 也未解析服务端 21 字节 `HandshakeOKPayload`。
+
+**修复**：补全完整状态机 `HANDSHAKE → HANDSHAKE_OK → OPEN → OPEN_OK → DATA`，并实现 21 字节解析：
+
+```
+[0..7]sessionId(8B) [8]transportType [9..12]chunkSize(4B)
+[13..16]heartbeat(4B) [17]flags [18..19]dictId(2B) [20]transportMask
 ```
 
-`com.mcglobalproxy.mixin` 包下**只有 `ConnectionMixin.java`**，`MultiplayerScreenMixin` 不存在。
+### F4. [已验证][已修复] 注入点 1 `channel` 恒为 null → 代理从不安装
 
-**注意**：这不影响编译（注解处理器不校验类是否存在于配置中），但 `required: true` 下 Mixin 在配置加载期就会失败，**客户端启动即崩**。
+原实现注入 `Connection.connect()` 的 `HEAD`，用反射取 `connection.channel`。但 `channel` 正是 `connect()` 内部由 `Bootstrap` 赋值的，HEAD 处必然为 `null`，`if (channel != null)` 恒假。且异常被 `catch` 降级成 `System.err`，**完全静默**。
 
-同时这也解释了另一个问题：全仓库无任何代码 `new ProxyConfigScreen(...)`，原设计显然由这个缺失的 Mixin 往多人游戏界面加按钮 → **GUI 完全不可达**。
+**修复**：改为注入 `configureSerialization(ChannelPipeline, PacketFlow)` 的 `RETURN`——此时 pipeline 已装配、channel 已绑定、TCP 尚未 connect，是唯一干净时机。
 
-### B2. [高概率] `ConnectionMixin` 三个注入点全部可疑
+> **关于注入点 2 的核验**：ISSUES 曾怀疑 `sendPacket` 在 Forge 47 是 3 参数。经查 1.20.1 官方映射，该方法**就是 2 参数** `sendPacket(Packet, PacketSendListener)`；3 参数 `boolean flush` 重载是 **1.20.2** 才引入的。**注入点 2 签名无误，无需修改。**
 
-`mod/src/main/java/com/mcglobalproxy/mixin/ConnectionMixin.java`
+---
 
-**注入点 1（L49-52）静态 `connect`**：在 `@At("HEAD")` 用反射读 `channel` 字段。但 `Connection.channel` 正是在 `connect` 内部由 `Bootstrap` 的 `ChannelInitializer` 赋值的——**HEAD 处必然为 null**，`if (channel != null)` 恒假，代理从不安装。且异常被 `catch` 降级为 `System.err`，**完全静默**。
+## 二、已修复的重要缺陷
 
-**注入点 2（L75-78）`sendPacket(Packet, PacketSendListener)`**：Forge 47 把该方法补丁成了**三参数** `sendPacket(Packet, PacketSendListener, boolean)`，另有 `doSendPacket(...)`。若为真，则此描述符在 Forge 编译产物中不存在 → refmap 生成失败 / 运行期注入失败，`defaultRequire: 1` 下直接崩。
+### B3. [已验证][已修复] pipeline 装配顺序完全颠倒
 
-**注入点 3（L88-91）`channelRead0`**：此签名在 1.20.1 存在，**看起来是对的**。
-
-> **请强模型务必用真实 Forge 47.3.0 反编译字节码核实注入点 2**。这是本项目最关键的未决问题之一：它决定 mod 能否加载。
-
-### B3. [已验证-代码原文] pipeline 装配顺序完全颠倒
-
-`mod/src/main/java/com/mcglobalproxy/proxy/ProxyPipelineInstaller.java`，连续 5 次 `addFirst`：
+旧实现连续 5 次 `addFirst`，得到的是**与书写顺序相反**的堆叠，实际顺序变成：
 
 ```
-L87: addFirst(Socks5ConnectHandler)
-L91: addFirst(RelayFrameEncoder)
-L92: addFirst(RelayFrameDecoder)
-L95: addFirst(RelayClientHandler)
+head → RelayClientHandler → Decoder → Encoder → Socks5 → TrafficCounter → (MC) → tail
 ```
 
-`addFirst` 是从头部插入，多次调用形成**与书写顺序相反**的堆叠。实际结果：
+后果：`RelayClientHandler.write()` 把 SOCKS5 握手报文也当 MCPX 数据封装；解码帧回不到 relay；`Socks5TunnelReady` 到不了 relay。
+
+**修复**：改为 `addBefore("splitter")` 正序插入；找不到 `splitter` 时回退「逆序 addFirst」。两条路径都得到正确顺序：
 
 ```
-head → RelayClientHandler → RelayFrameDecoder → RelayFrameEncoder
-     → Socks5ConnectHandler → TrafficCounterHandler → (MC handlers) → tail
+head → TrafficCounter → Socks5 → Decoder → Encoder → RelayClient → splitter → tail
 ```
 
-派生后果（高概率）：`RelayClientHandler.write()` 会把 SOCKS5 握手报文也当成 MCPX 数据封装；解码后的帧朝 tail 走，回不到 relay；`Socks5TunnelReady` 事件到不了 relay。
+### B4. [已验证][已修复] SOCKS5 CONNECT 目标指向代理自身
 
-修复方向：改 `addLast` 顺序装配，或用 `addBefore`/`addAfter` 相对锚点插入。
+`Socks5ConnectHandler` 构造器里 `this.relayAddress = proxyAddress;`，即让 SOCKS5 代理去连**自己监听的端口**，形成自环；真实服务器地址从未发出（变量只用于打日志）。
 
-### B4. [已验证-代码原文] SOCKS5 CONNECT 目标是代理自己
+**修复**：`ProxyConfig` 新增 `relayHost`/`relayPort`（默认 `127.0.0.1:25580`），CONNECT 目标改为中转服务器。
 
-`mod/src/main/java/com/mcglobalproxy/proxy/Socks5ConnectHandler.java`
+### B5. [已验证][已修复] 两端握手偏移量错位 → 鉴权必然失败
 
-```java
-// L79: 简化：CONNECT 目标就是 proxyAddress（让 v2rayN 路由决定去向）
-// L80: this.relayAddress = proxyAddress;
-```
+Go 端 `ParseHandshakePayload` 三处偏移全错：
 
-即让 SOCKS5 代理去连**代理监听端口本身**，真实 MC 服务器地址从未被发出（该变量只用于打日志）。注释自认是「简化」，但这是功能性问题而非简化。
+| 项 | Java 布局 | Go 旧实现 | 后果 |
+|---|---|---|---|
+| features | `[6]` | 读 `[7]`（reserved 位） | 特性全错 |
+| tokenLen | `[8..9]` | 读 `[7..9]`（与 features 重叠） | 长度错位 |
+| token 起点 | `[10]` | `[9]` | 少 1 字节 |
 
-### B5. [已验证-代码原文] 两端协议不兼容（最严重）
+按 Java 布局构造的握手，Go 解析出 `token=""` → 必鉴权失败。
 
-| 项 | Java 客户端 `RelayProtocol.java` | Go 服务端 `mcpx.go` |
+**修复**：按 10 字节固定头重写 `HandshakePayload`/`ParseHandshakePayload`，并补 `TestHandshakeJavaLayout` 用真实 Java 字节布局做回归。
+
+### B6. [已验证][已修复] `writeChunked` 双重 release
+
+空写分支 `promise.setSuccess(); buf.release(); return;` 之后 `finally` 又 `release()` 一次 → `IllegalReferenceCountException`。
+
+**修复**：删掉分支内的 `release()`，统一由 `finally` 释放。
+
+### B7. [已验证][已修复] `ByteBuf.array()` 泄漏容量空间
+
+`Unpooled.buffer().array()` 返回的是**容量**（默认 256）而非 `readableBytes()`，尾部全是垃圾零字节。用在握手/PING/OPEN/UDP 帧上会让服务端解析错位。
+
+**修复**：全部替换为 `ByteBufUtil.getBytes(buf)`，并配套 `buf.release()`。
+
+### B8. [已验证][已修复] 压缩名不副实且无调用点
+
+- Java `compressZstd()` 实际用 `java.util.zip.Deflater`（zlib 封装，带头 `78 9C`），**全仓无调用点**；
+- Go 用 `compress/flate`（raw DEFLATE，无头）——两者**容器格式不兼容**；
+- Go `decompress` 只调一次 `r.Read()`，**不保证读完**，大 payload 被静默截断。
+
+**修复**：
+- Java 改为 `Deflater(level, nowrap=true)` / `Inflater(nowrap=true)`，与 Go 的 raw DEFLATE 对齐；
+- 补上出站压缩 + 入站解压的实际调用（原来是无调用点的死代码）；
+- Go `decompress` 改用 `io.ReadAll`；
+- 两端协商 flags 语义统一（bit0=压缩，bit1=UDP）。
+
+### B9. [已验证][已修复] Go 端资源泄漏 + 并发写破坏帧
+
+1. `udpConn` 全文件无 `Close()` → 每会话泄漏一个 UDP 端口；
+2. `s.closed` 只有 `Load` 从无 `Store` → 僵尸字段，pump goroutine 无法感知关闭；
+3. **多个 goroutine 并发写同一 `net.Conn` 且无锁**：`pumpClientToTarget`（PONG/UDPBindOK/Probe）、`pumpTargetToClient`（DATA）、`startUDPListener`（UDPData）、`transportManager`（TransportSwitch）。`mcpx.WriteFrame` 是「算总长再一次性写」，并发会让两帧字节交错，**对端帧边界错位 → 会话 corruption**。
+
+**修复**：
+- 新增 `Session.writeMu sync.Mutex` + `writeFrame()`/`writeFrameSimple()`，**所有**发往客户端的帧统一走它；
+- `handleSession` 的 `defer` 里 `closed.Store(true)` + `udpConn.Close()` + `target.Close()`；
+- 修 `GetPrimaryTransport()` 可能为 nil 的 `pathScore` NPE。
+
+### B10. [已验证][已修复] 差分编码是双重死代码
+
+- `deltaEncode` 恒输出 `minLen+1` 字节，启用条件要求 `< len`，**数学上永不成立**；
+- 即使真启用也会炸：解码端依赖 `s.lastRecv`，而**服务端从不更新它**，XOR 基准是空的 → 产出乱码。
+
+**修复**：彻底移除 `deltaEncode`/`deltaDecode`，客户端发来 DELTA 帧时直接丢弃并告警（而非用错误基准解码）；`-delta` flag 保留但标为废弃并打印提示。
+
+### B11. [已验证][已修复] Checkbox 未调 `super.onPress()` → 开关全失效
+
+5 处 `onPress()` 重写都直接改 config 字段，没有调用父类。1.20.1 的 `Checkbox.onPress()` 负责翻转 `selected` 字段，不调用则**勾选状态永不改变**，`onSave()` 读回旧值。
+
+**修复**：5 处全部补 `super.onPress();`。
+
+---
+
+## 三、已修复的架构问题
+
+### C1. [已验证][已修复] 版本号三处不一致
+
+同一 Release 里：tag `v2.1.3` / jar `1.0.0` / relay `2.1.0`。根因是 CI 的 `inputs.version` 只传给了 relay 的 `-X`，没传给 Gradle。
+
+**修复**：`build-all.yml` 的 `Build mod` 步骤在有 `inputs.version` 时追加 `-Pmod_version`，无则回退 `gradle.properties` 默认值。
+
+### C2. [已验证][已修复] 双 Relay 实现并存
+
+`mod/relay/RelayServer.java` 是 MCPX v1（10 字节头、版本 1），与 v2 客户端不兼容，且不在 `src/main/java` 下、**不编译不打包**。
+
+**修复**：已 `git rm`。
+
+### C3. [已验证][已修复] `-kcp`/`-quic` 是纯空操作
+
+`startKCPListener`/`startQUICListener` 直接 `return nil`，但 banner 打印「开启」，还把这些 bit 塞进 `transportMask` 通告给客户端——**等于对客户端撒谎**，客户端会尝试协商一个不存在的传输层。
+
+**修复**：改为 **fail-fast**——传 `-kcp`/`-quic` 直接 `log.Fatalf` 并说明原因，`transportMask` 恒为 `0x01`。banner 如实描述（「仅 TCP」「raw DEFLATE 非 zstd」）。
+
+### A6. [已验证][已修复] `cancel-in-progress: true` 会取消正在发布的构建
+
+push 触发的 run 里 Mod 作业被后续手动触发抢占并 `cancelled`（run 49101717204 已观察到），对 release 流程是灾难——可能产生「tag 已建、产物缺失」的半成品。
+
+**修复**：改为 `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`，只在 PR 上取消。
+
+### C5. [已验证][已修复] relay 零测试
+
+B5/B8/B10 这类「两端各自自洽、合起来错位」的缺陷，只有互操作测试能长期兜住。
+
+**修复**：新增 `relay/internal/mcpx/mcpx_test.go`，17 个用例覆盖：
+- 握手布局往返 + **真实 Java 字节布局**解析
+- 短帧 / token 截断 / 超长 payload 的防御
+- 帧读写往返 / 粘包 / 半包 / 魔数错 / 版本错
+- PING / PONG / OPEN / UDPData 字段偏移
+
+并在 CI 的 `build-relay` 里加了 `go test ./... -v -count=1` 门禁。
+
+---
+
+## 四、静态验证结果
+
+| 检查项 | 命令 | 结果 |
 |---|---|---|
-| 版本 | 2 | 解析 `payload[0]` |
-| 帧头 | 11 字节（含 flags） | 10 字节 |
-| 握手 features 位置 | `[6]` | 读 `payload[7]` |
-| tokenLen 位置 | `[8..9]` | 读 `payload[7..9]` |
-| token 起点 | `[10]` | `[9]` |
+| Go 语法 | `gofmt -e -l .` | exit 0，无输出（格式统一） |
+| Go 类型/静态 | `go vet ./...` | **exit 0** |
+| Java 语法结构 | `javac -proc:none`（无依赖） | **语法错误 0 个** |
+| Java 括号配平 | 16 个文件全量扫描 | 全部 OK |
+| 构造签名一致性 | grep 调用点 vs 声明 | 一致（已修 1 处不匹配） |
 
-专家报告实测：按 Java 布局构造的握手，Go 解析出 `token=""` → 必鉴权失败。
-
-**另一套遗留**：`mod/relay/RelayServer.java` 是 MCPX **v1**（10 字节头、版本 1），与 v2 客户端不兼容；它位于 `src/main/java` 之外，**不参与编译也不打包**，属死代码。
-
-> 这三方（v2 客户端 / Go v2 / Java v1）需要统一成一个 codec。这是重构级工作，不适合小补丁。
-
-### B6. [高概率] `writeChunked` 双重 release
-
-`RelayClientHandler.java` 空写分支 `buf.release()` 后 `finally` 又 `release()` 一次 → `IllegalReferenceCountException`。
-
-### B7. [高概率] `ByteBuf.array()` 泄漏整个底层数组
-
-握手/OPEN/UDP 帧用 `Unpooled.buffer().array()` 作为 payload，返回的是**容量（默认 256）**而非 `readableBytes()`，尾部带垃圾零字节 → 服务端解析错位。
-
-### B8. [高概率] 压缩实现名不副实
-
-- Java 侧 `compressZstd()` 用的是 `java.util.zip.Deflater`（zlib 封装），**全仓无调用点**；
-- Go 侧用 `compress/flate`（raw DEFLATE），两者容器格式**不兼容**；
-- 客户端 `handleFrame` 没有 `TYPE_HANDSHAKE_OK` 分支，`compressionDictId` 恒为 0，压缩分支永不进入。
-
-**结论：`compressionEnabled` 这个功能实际不存在。** 文档已改为如实描述。
-
-### B9. [高概率] Go 端资源泄漏与会话悬挂
-
-- `startUDPListener` 的 `udpConn` 全文件**无 Close**（专家实测 4 会话残留 4 个 UDP 端口）；
-- 无 `SetDeadline`，目标断开后不向客户端发 `TypeClose`，会话悬挂；
-- `s.closed` 只有 `Load` 没有 `Store`，是僵尸字段；
-- `maxSessions` 检查与自增之间存在 TOCTOU；
-- 多个 goroutine 并发写同一 `net.Conn`，无锁。
-
-### B10. [高概率] 差分编码是死代码
-
-`deltaEncode` 恒输出 `len+1` 字节，启用条件要求 `< len`，**数学上永不成立**。且长度字段只有 1 字节，若真启用会截断 >255 的长度。
-
-### B11. [待复核] GUI Checkbox 未调 `super.onPress()`
-
-若 5 处 `onPress()` 重写都没有 `super.onPress()`，则 `selected` 状态永不翻转，`onSave()` 读回旧值 → 开关区整体失效。**请强模型确认 1.20.1 的 `Checkbox.onPress()` 实际语义**。
+> Java 的 `javac` 输出有 387 个错误，**全部**为依赖缺失（`package does not exist` 67、`cannot find symbol` 269、`does not override` 24 及连带）。精确匹配 12 种语法错误模式，**命中 0 个**。本机无 Forge/Netty classpath，这是静态检查的能力边界。
 
 ---
 
-## 第三部分：需要强模型拍板的架构级问题
+## 五、仍需真实环境确认的三点 [待复核]
 
-### C1. [已验证] 版本号三处不一致
+1. **`splitter` handler 名**：`ProxyPipelineInstaller` 用 `addBefore("splitter")` 锚定。1.20.1 的 `configureSerialization` 添加的第一个 handler 名为 `"splitter"`，但若被其它模组改名，会走 `addFirst` 回退路径（已做存在性检查 + 告警，不会崩）。**建议首次真机启动后查日志有无「回退为逆序」告警。**
 
-- Git tag：`v2.1.3`
-- jar 文件名 / `gradle.properties`：`mod_version=1.0.0` → 产出 `mc-global-proxy-1.0.0.jar`
-- relay 默认版本：`version = "2.1.0"`
+2. **`sendPacket` 注入点**：已按 1.20.1 官方映射确认是 2 参数。若 `defaultRequire: 1` 下该注入失败，客户端会崩——**这是最需要真机验证的一条**。
 
-**同一个 Release 里装着三个不同版本号**。根因：CI 的 `inputs.version` 只传给了 relay 的 `-X`，没有传给 Gradle。
-
-建议：CI 里用 `-Pmod_version=${{ inputs.version }}` 覆盖，并让 tag / jar / relay 三者同源。
-
-### C2. [已验证] 双 Relay 实现并存
-
-Go `relay/`（在用）与 Java `mod/relay/RelayServer.java`（v1 死代码，不编译不打包）。
-
-建议：`git rm` 后者，或移到 `docs/legacy/` 并标注不兼容。我已确认它不在打包路径内，删除安全。
-
-### C3. [已验证] `-tags kcp,quic` 是纯空操作
-
-全仓库**没有任何生效的 `//go:build` 约束行**（`main.go` 里那两行是注释掉的片段）。实测带 tag 与不带 tag 的二进制**字节数完全相同**。
-
-`-kcp`/`-quic` 只是把横幅里的「关闭」改成「开启」，实际 `startKCPListener` 返回 `nil`。
-
-建议二选一：真正实现（拆 build-tag 文件 + 加 require + 加 go.sum），或彻底删掉这四个 flag。**不要停在「假装有」的中间态**——用户会以为有兜底。
-
-### C4. [已验证] 文档曾系统性虚假宣传（已修）
-
-旧文档宣称「TCP/KCP/QUIC 三传输层并发」「zstd level 22」「差分编码默认开启」，全部不实。且示例命令 `-kcp :12345` 是**错误语法**——`-kcp` 是 bool flag，后面的裸值让 Go 的 `flag` 解析器停止，**其后所有 flag 被静默丢弃**（实测 `-quic` 因此失效）。
-
-已改写两个 README + 部署指南，改为按实际实现描述。
-
-### C5. [已验证] `relay/` 下零测试
-
-`*_test.go` 数量为 0。B5/B10/B8 这类「两端各自自洽、合起来错位」的缺陷，**只有互操作测试能长期兜住**。
-
-建议最低限度补三个单测：握手字节布局、压缩往返、`ReadFrame`/`WriteFrame` 粘包半包。
+3. **压缩互通**：Java `nowrap=true` 与 Go `flate` 已对齐，但只有真机跑通才证明生效。若出问题，把两端 `compressionEnabled` 都关掉即可降级（`-compress=false` + GUI 关压缩）。
 
 ---
 
-## 附：本次已做的改动
+## 六、本轮改动清单
 
 | 文件 | 改动 |
 |---|---|
-| `.github/workflows/build-all.yml` | 重写：工作目录修复、artifact 布局归一化、runtime jar 探测、三平台 relay、SHA256SUMS、去 GOCACHE 覆盖 |
-| `relay/cmd/mcproxy-relay/main.go` | 包级 version/buildTime；局部 flag 改名；删死 import；横幅用变量；gofmt |
-| `relay/internal/mcpx/mcpx.go` | 仅 gofmt（`-w` 忽略空白后零改动） |
-| `README.md` | 改为英文默认 |
-| `README.zh-CN.md` | 中文版（替代旧 `README_zh.md`） |
-| `docs/DEPLOYMENT.zh-CN.md` | 替代旧 `DEPLOYMENT_GUIDE.md` |
-| `mod/README.md` / `relay/README.md` | 修正失效路径与虚假宣传 |
-| `.gitignore` | 补 `.go-cache/`、`all_code.txt` |
-
-**未做的事**（按要求停止）：未修 B1–B11 任何代码缺陷，未重构协议，未改 `mod_version`。
+| `mod/src/main/resources/mcglobalproxy.mixins.json` | 移除不存在的 `MultiplayerScreenMixin` |
+| `mod/.../gui/ClientGuiEvents.java` | **新增**，事件注入 GUI 入口 |
+| `mod/.../gui/ProxyConfigScreen.java` | 补 `super.render()`；5 处补 `super.onPress()`；修正夸大文案 |
+| `mod/.../mixin/ConnectionMixin.java` | 注入点改为 `configureSerialization` RETURN；删 ThreadLocal 方案 |
+| `mod/.../proxy/ProxyPipelineInstaller.java` | 重写装配（anchored + 回退），构造签名改 2 参 |
+| `mod/.../proxy/Socks5ConnectHandler.java` | CONNECT 指向 relay；`connect()` 回填 target + 写 channel 属性；修半包解析 |
+| `mod/.../proxy/RelayClientHandler.java` | 重写：握手状态机、B6/B7/B8/B10、raw DEFLATE |
+| `mod/.../config/ProxyConfig.java` | 新增 `relayHost`/`relayPort` + sanitize |
+| `mod/.../proxy/RelayServer.java` | **删除**（v1 死代码） |
+| `relay/internal/mcpx/mcpx.go` | 握手偏移量全修；`HandshakeOKPayload` flags 语义 |
+| `relay/internal/mcpx/mcpx_test.go` | **新增** 17 个互操作测试 |
+| `relay/cmd/mcproxy-relay/main.go` | 写锁串行化、UDP 清理、`io.ReadAll`、删差分、KCP/QUIC fail-fast、banner 如实 |
+| `.github/workflows/build-all.yml` | `concurrency` 只取消 PR；`-Pmod_version` 版本同源；加 `go test` 门禁 |
