@@ -75,6 +75,9 @@ const (
 	TypeTransportProbe  byte = 70 // 传输层探测
 	TypeTransportSwitch byte = 71 // 传输层切换指令
 	TypePathQuality     byte = 72 // 路径质量上报
+	// 新增帧类型：副传输层（KCP/QUIC）附着到已有会话
+	TypeTransportAttach   byte = 73 // C→S: [8B sessionId][1B transportType][2B tokenLen][token]
+	TypeTransportAttachOK byte = 74 // S→C: [1B status: 0=ok, 1=denied]
 )
 
 // ErrBadFrame 表示帧头魔数/版本/长度非法

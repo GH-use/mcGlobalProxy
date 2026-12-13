@@ -62,6 +62,13 @@ public abstract class ConnectionMixin {
         if (flow != PacketFlow.CLIENTBOUND) {
             return; // 只处理客户端连接
         }
+        // 防御性判断：本地通道（单人游戏）不装配代理
+        try {
+            if (pipeline.channel() instanceof io.netty.channel.local.LocalChannel) {
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             ProxyPipelineInstaller.install(pipeline);
         } catch (Throwable t) {
