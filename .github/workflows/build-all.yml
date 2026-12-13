@@ -258,7 +258,8 @@ jobs:
           printf '  %s\n' "${files[@]}"
 
           # 用引号 heredoc 保留正文原样（正文含反引号代码块，绝不能让它被 shell 展开）；
-          # 版本号用占位符 @VERSION@ 事后替换，避免在 heredoc 里混 ${{ }} 导致的二次展开问题。
+          # 版本号用占位符 @VERSION@ 事后替换，而不是在 heredoc 里直接插表达式，
+          # 避免引号 heredoc 与表达式语法相互干扰。
           cat > release_body.md <<'EOF'
           ## mcGlobalProxy v@VERSION@
 
